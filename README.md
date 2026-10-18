@@ -21,7 +21,7 @@ Configure your database, Redis, and AWS credentials in `src/main/resources/appli
 ## Frontend
 
 ```bash
-cd frontend
+cd verirun-frontend
 npm install
 npm run dev
 ```
