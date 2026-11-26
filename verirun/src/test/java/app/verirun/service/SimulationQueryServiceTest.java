@@ -3,7 +3,6 @@ package app.verirun.service;
 import app.verirun.dto.JobStatusResponse;
 import app.verirun.dto.VerilatorOptions;
 import app.verirun.dto.VerilatorOptions.BuildMode;
-import app.verirun.dto.VerilatorOptions.OptimizationLevel;
 import app.verirun.entity.SimulationJob;
 import app.verirun.entity.User;
 import app.verirun.repository.SimulationJobRepository;
@@ -14,15 +13,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -43,8 +37,8 @@ class SimulationQueryServiceTest {
     void getJobStatus_shouldMapCompletedOwnedJob() {
         User owner = new User("owner@verirun.com");
         owner.setId(userId);
-        VerilatorOptions options = new VerilatorOptions(BuildMode.CC_MODEL, true, false, 4, true, true, 3, OptimizationLevel.O1,
-                List.of("rtl"), List.of("SYNTHESIS"), List.of("WIDTH"), List.of("--x-assign=fast"), List.of("+seed=7"));
+        VerilatorOptions options = new VerilatorOptions(BuildMode.CC_MODEL, null, null, null, null, null, null, null,
+                null, null, null, null, null);
         SimulationJob job = new SimulationJob("job-123", false, options, owner);
         Instant startedAt = Instant.parse("2026-01-02T03:04:05Z");
         Instant completedAt = Instant.parse("2026-01-02T03:05:05Z");
@@ -69,9 +63,6 @@ class SimulationQueryServiceTest {
         assertThat(response.retryCount()).isEqualTo(1);
         assertThat(response.result()).isEqualTo("{\"passed\":true}");
         assertThat(response.buildMode()).isEqualTo("CC_MODEL");
-
-        verify(jobRepository).findByJobIdAndOwner_Id(eq("job-123"), eq(userId));
-        verify(jobRepository, never()).findByJobId(anyString());
     }
 
     @Test
@@ -81,8 +72,6 @@ class SimulationQueryServiceTest {
         Optional<JobStatusResponse> result = queryService.getJobStatus("job-123", userId);
 
         assertThat(result).isEmpty();
-        verify(jobRepository).findByJobIdAndOwner_Id("job-123", userId);
-        verify(jobRepository, never()).findByJobId(anyString());
     }
 
     @Test

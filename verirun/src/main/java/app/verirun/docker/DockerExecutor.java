@@ -15,6 +15,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -30,17 +33,23 @@ public class DockerExecutor {
     private final String verilatorImage;
 
     public DockerExecutor(DockerClient dockerClient,
-                          @Value("${app.docker.verilator-image:verirun/verilator-uvm:latest}") String verilatorImage) {
+                          @Value("${app.docker.verilator-image:verirun/verilator-uvm:latest}") String verilatorImage) throws IOException {
+        Path probe = Files.createTempFile("verirun-worker-", null);
+        try {
+            nonRootOwner(probe);
+        } finally {
+            Files.delete(probe);
+        }
         this.dockerClient = dockerClient;
         this.verilatorImage = verilatorImage;
     }
 
-    public ContainerResult runBuild(Path jobDir, String[] buildCmd,
+    public ContainerResult runBuild(Path sandbox, String[] buildCmd,
                                     boolean generateModelOnly, long maxMemoryBytes, double cpuLimit,
-                                    int buildTimeoutSeconds, int maxLogSize, String jobId) {
+                                    int buildTimeoutSeconds, int maxLogSize, String jobId) throws InterruptedException {
 
-        HostConfig hostConfig = createHostConfig(jobDir, maxMemoryBytes, cpuLimit, false);
-        ContainerResult result = executeContainer(buildCmd, hostConfig, buildTimeoutSeconds, maxLogSize, jobId, "build");
+        HostConfig hostConfig = createHostConfig(sandbox, maxMemoryBytes, cpuLimit, false);
+        ContainerResult result = executeContainer(buildCmd, nonRootOwner(sandbox), hostConfig, buildTimeoutSeconds, maxLogSize, jobId, "build");
 
         if (!result.passed() || generateModelOnly) {
             return result;
@@ -49,13 +58,13 @@ public class DockerExecutor {
         return new ContainerResult(true, result.logs(), 0, true);
     }
 
-    public ContainerResult runSimulation(Path jobDir, String[] simCmd,
+    public ContainerResult runSimulation(Path sandbox, String[] simCmd,
                                          long maxMemoryBytes, double cpuLimit,
                                          int runTimeoutSeconds, int maxLogSize,
-                                         String buildLogs, String jobId) {
+                                         String buildLogs, String jobId) throws InterruptedException {
 
-        HostConfig hostConfig = createHostConfig(jobDir, maxMemoryBytes, cpuLimit, true);
-        ContainerResult result = executeContainer(simCmd, hostConfig, runTimeoutSeconds, maxLogSize, jobId, "simulation");
+        HostConfig hostConfig = createHostConfig(sandbox, maxMemoryBytes, cpuLimit, true);
+        ContainerResult result = executeContainer(simCmd, nonRootOwner(sandbox), hostConfig, runTimeoutSeconds, maxLogSize, jobId, "simulation");
 
         return new ContainerResult(
                 result.passed(),
@@ -64,9 +73,9 @@ public class DockerExecutor {
         );
     }
 
-    private HostConfig createHostConfig(Path jobDir, long maxMemoryBytes, double cpuLimit, boolean readOnlyRootfs) {
+    private HostConfig createHostConfig(Path sandbox, long maxMemoryBytes, double cpuLimit, boolean readOnlyRootfs) {
         return HostConfig.newHostConfig()
-                .withBinds(Bind.parse(jobDir.toAbsolutePath() + ":/workspace"))
+                .withBinds(Bind.parse(sandbox.toAbsolutePath() + ":/workspace"))
                 .withMemory(maxMemoryBytes)
                 .withNanoCPUs(toNanoCpus(cpuLimit))
                 .withNetworkMode("none")
@@ -74,6 +83,20 @@ public class DockerExecutor {
                 .withReadonlyRootfs(readOnlyRootfs)
                 .withCapDrop(Capability.ALL)
                 .withSecurityOpts(List.of("no-new-privileges"));
+    }
+
+    private static String nonRootOwner(Path path) {
+        try {
+            Map<String, Object> owner = Files.readAttributes(path, "unix:uid,gid", LinkOption.NOFOLLOW_LINKS);
+            int uid = (Integer) owner.get("uid");
+            int gid = (Integer) owner.get("gid");
+            if (uid <= 0 || gid <= 0) {
+                throw new IllegalStateException("Simulation containers must not run as root");
+            }
+            return uid + ":" + gid;
+        } catch (IOException | UnsupportedOperationException e) {
+            throw new IllegalStateException("File owner could not be determined", e);
+        }
     }
 
     private static long toNanoCpus(double cpuLimit) {
@@ -86,18 +109,23 @@ public class DockerExecutor {
         return Math.round(cpuLimit * 1_000_000_000L);
     }
 
-    private ContainerResult executeContainer(String[] cmd, HostConfig hostConfig,
-                                             int timeoutSeconds, int maxLogSize, String jobId, String phase) {
-        String containerId = null;
-        try {
-            CreateContainerResponse container = dockerClient.createContainerCmd(verilatorImage)
-                    .withCmd(cmd)
-                    .withHostConfig(hostConfig)
-                    .withLabels(Map.of("app", "verirun", "jobId", jobId, "phase", phase))
-                    .withWorkingDir("/workspace")
-                    .exec();
+    private ContainerResult executeContainer(String[] cmd, String user, HostConfig hostConfig,
+                                             int timeoutSeconds, int maxLogSize, String jobId, String phase) throws InterruptedException {
+        CreateContainerResponse container = dockerClient.createContainerCmd(verilatorImage)
+                .withCmd(cmd)
+                .withUser(user)
+                .withHostConfig(hostConfig)
+                .withLabels(Map.of("app", "verirun", "jobId", jobId, "phase", phase))
+                .withWorkingDir("/workspace")
+                .exec();
 
-            containerId = container.getId();
+        String containerId = container.getId();
+        try {
+            String[] warnings = container.getWarnings();
+            if (warnings != null && warnings.length > 0) {
+                throw new IllegalStateException("Docker did not apply all container settings: " + String.join(" ", warnings));
+            }
+
             dockerClient.startContainerCmd(containerId).exec();
 
             WaitContainerResultCallback waitCallback = new WaitContainerResultCallback();
@@ -106,7 +134,6 @@ public class DockerExecutor {
             boolean completed = waitCallback.awaitCompletion(timeoutSeconds, TimeUnit.SECONDS);
 
             if (!completed) {
-                killContainer(containerId);
                 return new ContainerResult(false, "Execution timed out after " + timeoutSeconds + " seconds", -1);
             }
 
@@ -115,25 +142,8 @@ public class DockerExecutor {
 
             boolean passed = exitCode != null && (exitCode == 0 || (phase.equals("simulation") && exitCode == 127));
             return new ContainerResult(passed, logs, exitCode != null ? exitCode.intValue() : -1);
-
-        } catch (Exception e) {
-            log.error("{} container execution failed", phase, e);
-            return new ContainerResult(false, "Container error: " + e.getMessage(), -1);
         } finally {
-            if (containerId != null) {
-                cleanupContainer(containerId, phase);
-            }
-        }
-    }
-
-    private void killContainer(String containerId) {
-        try {
-            dockerClient.killContainerCmd(containerId).exec();
-            WaitContainerResultCallback killCallback = new WaitContainerResultCallback();
-            dockerClient.waitContainerCmd(containerId).exec(killCallback);
-            killCallback.awaitCompletion(5, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            log.warn("Failed to kill container {}", containerId, e);
+            removeContainer(containerId, phase);
         }
     }
 
@@ -149,14 +159,12 @@ public class DockerExecutor {
         return logCallback.toString();
     }
 
-    private void cleanupContainer(String containerId, String label) {
+    private void removeContainer(String containerId, String phase) {
         try {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
-            log.debug("Cleaned up {} container {}", label, containerId);
+            log.debug("Removed {} container {}", phase, containerId);
         } catch (NotFoundException e) {
-            log.debug("{} container {} already removed", label, containerId);
-        } catch (Exception e) {
-            log.warn("Failed to cleanup {} container {}", label, containerId, e);
+            log.debug("{} container {} already removed", phase, containerId);
         }
     }
 

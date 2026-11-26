@@ -20,13 +20,15 @@ public class SimulationSubmissionService {
 
     private final UserRepository userRepository;
     private final VerilogSanitizerService sanitizer;
+    private final VerilatorOptionsValidator optionsValidator;
     private final SimulationStorageService storageService;
     private final SimulationJobPersistenceService persistenceService;
     private final JobQueueService jobQueueService;
 
-    public SimulationSubmissionService(UserRepository userRepository, VerilogSanitizerService sanitizer, SimulationStorageService storageService, SimulationJobPersistenceService persistenceService, JobQueueService jobQueueService) {
+    public SimulationSubmissionService(UserRepository userRepository, VerilogSanitizerService sanitizer, VerilatorOptionsValidator optionsValidator, SimulationStorageService storageService, SimulationJobPersistenceService persistenceService, JobQueueService jobQueueService) {
         this.userRepository = userRepository;
         this.sanitizer = sanitizer;
+        this.optionsValidator = optionsValidator;
         this.storageService = storageService;
         this.persistenceService = persistenceService;
         this.jobQueueService = jobQueueService;
@@ -35,6 +37,7 @@ public class SimulationSubmissionService {
     public String submitSimulation(SimulationRequest request, UUID userId) {
         User owner = userRepository.findById(userId).orElseThrow(() -> new IllegalStateException("Authenticated user not found: " + userId));
 
+        optionsValidator.validate(request.resolvedOptions());
         sanitizer.sanitize(request.designCode());
         sanitizer.sanitize(request.testbenchCode());
 

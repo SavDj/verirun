@@ -6,13 +6,10 @@ import app.verirun.dto.VerilatorOptions.OptimizationLevel;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VerilatorCommandBuilderTest {
 
@@ -69,21 +66,13 @@ class VerilatorCommandBuilderTest {
         void buildCommand_shouldFilterBlankCollectionFlagsAndKeepSafeExtraFlags() {
             VerilatorOptions options = new VerilatorOptions(BuildMode.LINT_ONLY, null, null, null, null, null, null, null,
                     List.of("valid_dir", "", "   "), List.of("DEBUG=1", "  ", "SIM_MODE"), List.of("UNUSED", " "),
-                    List.of("--x-assign=fast", ""), List.of());
+                    List.of("--x-assign", "", "fast"), List.of());
 
             String[] cmd = builder.buildCommand(options, "ALU", false, false);
 
-            assertThat(cmd).contains("+incdir+valid_dir", "+define+DEBUG=1", "+define+SIM_MODE", "-Wno-UNUSED", "--x-assign=fast");
+            assertThat(cmd).contains("+incdir+valid_dir", "+define+DEBUG=1", "+define+SIM_MODE", "-Wno-UNUSED");
+            assertThat(cmd).containsSubsequence("--x-assign", "fast", "design.sv");
             assertThat(cmd).doesNotContain("+incdir+", "+define+", "-Wno-", "");
-        }
-
-        @ParameterizedTest
-        @ValueSource(strings = {"-CFLAGS", "-LDFLAGS", "-LDLIBS", "--exe", "--build", "--make"})
-        void buildCommand_shouldRejectDangerousExtraFlag(String flag) {
-            VerilatorOptions options = new VerilatorOptions(BuildMode.LINT_ONLY, null, null, null, null, null, null, null,
-                    null, null, null, List.of(flag), null);
-
-            assertThatThrownBy(() -> builder.buildCommand(options, "ALU", false, false)).isInstanceOf(SecurityException.class);
         }
     }
 

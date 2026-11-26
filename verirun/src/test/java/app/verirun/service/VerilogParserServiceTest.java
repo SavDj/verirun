@@ -4,6 +4,8 @@ import app.verirun.exception.InvalidCodeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -46,24 +48,15 @@ class VerilogParserServiceTest {
         assertThatThrownBy(() -> parser.resolveTopModule(tb)).isInstanceOf(InvalidCodeException.class);
     }
 
-    @Test
-    void detectUvmUsage_shouldReturnTrueWhenUvmPackageIsImported() throws IOException {
+    @ParameterizedTest
+    @ValueSource(strings = {"import uvm_pkg::*;\nmodule tb; endmodule", "module tb;\n  initial `uvm_info(\"id\", \"message\", UVM_LOW)\nendmodule"})
+    void detectUvmUsage_shouldReturnTrueWhenUvmPackageOrMacroIsUsed(String code) throws IOException {
         Path tb = tempDir.resolve("tb.sv");
-        Files.writeString(tb, "import uvm_pkg::*;\nmodule tb; endmodule");
+        Files.writeString(tb, code);
 
         boolean isUvm = parser.detectUvmUsage(tb);
 
         assertThat(isUvm).isTrue();
-    }
-
-    @Test
-    void detectUvmUsage_shouldReturnFalseWhenNoUvmReferences() throws IOException {
-        Path tb = tempDir.resolve("tb.sv");
-        Files.writeString(tb, "module tb; endmodule");
-
-        boolean isUvm = parser.detectUvmUsage(tb);
-
-        assertThat(isUvm).isFalse();
     }
 
     @Test

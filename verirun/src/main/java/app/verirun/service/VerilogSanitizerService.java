@@ -1,8 +1,11 @@
 package app.verirun.service;
 
-import app.verirun.exception.InvalidCodeException;
+import app.verirun.exception.SecurityPolicyViolationException;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.regex.Pattern;
 
 @Service
@@ -14,18 +17,33 @@ public class VerilogSanitizerService {
     private static final Pattern DANGEROUS_TASKS_PATTERN =
             Pattern.compile("\\$(system|fopen|fwrite|fclose|fgetc|ungetc|fgets|fscanf|fread|fseek|ftell|rewind|fflush|ferror|feof|readmemh|readmemb)\\b");
 
+    private static final Pattern DPI_PATTERN = Pattern.compile("\\b(?:import|export)\\s+\"DPI(?:-C)?\"");
+    private static final Pattern NATIVE_TASK_PATTERN = Pattern.compile("\\$(?:c\\d*|cpure)\\b");
+    private static final Pattern NATIVE_DIRECTIVE_PATTERN = Pattern.compile("`(?:systemc_\\w*|verilator_config)\\b");
+
     public void sanitize(String code) {
         if (code == null || code.isBlank()) return;
 
         if (containsIncludeDirective(code)) {
-            throw new InvalidCodeException("Security Violation: Verilog `include directives are disabled to prevent Local File Inclusion (LFI).");
+            throw new SecurityPolicyViolationException("Security Violation: Verilog `include directives are disabled to prevent Local File Inclusion (LFI).");
         }
 
         String nakedCode = stripCommentsAndStrings(code);
 
         if (DANGEROUS_TASKS_PATTERN.matcher(nakedCode).find()) {
-            throw new InvalidCodeException("Security Violation: Verilog OS and Filesystem tasks ($system, $fopen, etc.) are disabled.");
+            throw new SecurityPolicyViolationException("Security Violation: Verilog OS and Filesystem tasks ($system, $fopen, etc.) are disabled.");
         }
+
+        String dpiCode = COMMENTS_AND_STRINGS_PATTERN.matcher(code)
+                .replaceAll(match -> match.group().matches("\"DPI(?:-C)?\"") ? match.group() : " ");
+
+        if (DPI_PATTERN.matcher(dpiCode).find() || NATIVE_TASK_PATTERN.matcher(nakedCode).find() || NATIVE_DIRECTIVE_PATTERN.matcher(nakedCode).find()) {
+            throw new SecurityPolicyViolationException("Security Violation: Native-code integration (DPI-C, $c, `systemc_*, `verilator_config) is not supported.");
+        }
+    }
+
+    public void sanitizeFile(Path source) throws IOException {
+        sanitize(Files.readString(source));
     }
 
     public String stripCommentsAndStrings(String code) {

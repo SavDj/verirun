@@ -6,7 +6,7 @@ import app.verirun.dto.VerilatorOptions.BuildMode;
 import app.verirun.dto.VerilatorOptions.OptimizationLevel;
 import app.verirun.entity.SimulationJob;
 import app.verirun.entity.User;
-import app.verirun.exception.InvalidCodeException;
+import app.verirun.exception.SecurityPolicyViolationException;
 import app.verirun.repository.UserRepository;
 import app.verirun.storage.SimulationStorageService;
 import app.verirun.storage.SimulationStorageService.Input;
@@ -14,7 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -52,6 +52,9 @@ class SimulationSubmissionServiceTest {
     private VerilogSanitizerService sanitizer;
 
     @Mock
+    private VerilatorOptionsValidator optionsValidator;
+
+    @Mock
     private SimulationStorageService storageService;
 
     @Mock
@@ -69,7 +72,7 @@ class SimulationSubmissionServiceTest {
         owner = new User("owner@verirun.com");
         owner.setId(userId);
 
-        simulationService = new SimulationSubmissionService(userRepository, sanitizer, storageService, persistenceService, jobQueueService);
+        simulationService = new SimulationSubmissionService(userRepository, sanitizer, optionsValidator, storageService, persistenceService, jobQueueService);
     }
 
     @Test
@@ -77,7 +80,7 @@ class SimulationSubmissionServiceTest {
         String design = "module café(); endmodule";
         String testbench = "module tb_λ(); endmodule";
         VerilatorOptions options = new VerilatorOptions(BuildMode.CC_MODEL, true, false, 4, true, true, 3, OptimizationLevel.O1,
-                List.of("rtl"), List.of("SYNTHESIS"), List.of("WIDTH"), List.of("--x-assign=fast"), List.of("+seed=7"));
+                List.of(), List.of("SYNTHESIS"), List.of("WIDTH"), List.of("--x-assign", "fast"), List.of("+seed=7"));
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(persistenceService.persistNewJob(any())).thenReturn(COMMITTED);
@@ -102,11 +105,26 @@ class SimulationSubmissionServiceTest {
         assertThat(persistedJob.getOwner()).isSameAs(owner);
         assertThat(persistedJob.getVerilatorOptions()).isEqualTo(options);
 
+        verify(optionsValidator).validate(options);
         verify(storageService, never()).deleteInput(any(), any());
     }
 
+    @Test
+    void submitSimulation_shouldRejectUnsupportedOptionsBeforeAnySideEffect() {
+        VerilatorOptions options = new VerilatorOptions(null, null, null, null, null, null, null, null,
+                null, null, null, List.of("--Mdir"), null);
+        SecurityPolicyViolationException rejection = new SecurityPolicyViolationException("Unsupported Verilator option");
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
+        doThrow(rejection).when(optionsValidator).validate(options);
+
+        assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest("module cpu; endmodule", null, options), userId)).isSameAs(rejection);
+
+        verifyNoInteractions(sanitizer, storageService, persistenceService, jobQueueService);
+    }
+
     @ParameterizedTest
-    @NullAndEmptySource
+    @NullSource
     @ValueSource(strings = {" \t\r\n"})
     void submitSimulation_shouldStoreDesignOnlyWhenTestbenchIsAbsentOrBlank(String testbench) {
 
@@ -133,12 +151,12 @@ class SimulationSubmissionServiceTest {
     @Test
     void submitSimulation_shouldStopBeforeDurableSideEffectsWhenDesignIsRejected() {
         String design = "invalid";
-        InvalidCodeException rejection = new InvalidCodeException("rejected");
+        SecurityPolicyViolationException rejection = new SecurityPolicyViolationException("rejected");
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         doThrow(rejection).when(sanitizer).sanitize(design);
 
-        assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest(design, "module tb; endmodule", null), userId)).isInstanceOf(InvalidCodeException.class);
+        assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest(design, "module tb; endmodule", null), userId)).isInstanceOf(SecurityPolicyViolationException.class);
 
         verifyNoInteractions(storageService, persistenceService, jobQueueService);
     }
@@ -147,13 +165,13 @@ class SimulationSubmissionServiceTest {
     void submitSimulation_shouldStopBeforeDurableSideEffectsWhenTestbenchIsRejected() {
         String design = "module design; endmodule";
         String testbench = "invalid testbench";
-        InvalidCodeException rejection = new InvalidCodeException("rejected");
+        SecurityPolicyViolationException rejection = new SecurityPolicyViolationException("rejected");
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         doNothing().when(sanitizer).sanitize(design);
         doThrow(rejection).when(sanitizer).sanitize(testbench);
 
-        assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest(design, testbench, null), userId)).isInstanceOf(InvalidCodeException.class);
+        assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest(design, testbench, null), userId)).isInstanceOf(SecurityPolicyViolationException.class);
 
         verify(sanitizer).sanitize(design);
         verify(sanitizer).sanitize(testbench);

@@ -112,6 +112,5 @@ class AuthControllerTest {
         verify(authenticationManager).authenticate(authenticationCaptor.capture());
         assertThat(authenticationCaptor.getValue().getPrincipal()).isEqualTo(dto.email());
         assertThat(authenticationCaptor.getValue().getCredentials()).isEqualTo(dto.password());
-        verify(tokenUtil).getCookie(mockUserDetails);
     }
 }

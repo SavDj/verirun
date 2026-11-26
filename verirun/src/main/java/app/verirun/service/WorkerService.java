@@ -7,9 +7,10 @@ import app.verirun.dto.VerilatorOptions;
 import app.verirun.dto.VerilatorOptions.BuildMode;
 import app.verirun.entity.SimulationJob;
 import app.verirun.exception.InputMaterializationException;
+import app.verirun.exception.SecurityPolicyViolationException;
+import app.verirun.exception.UnsafeSimulationOutputException;
 import app.verirun.repository.SimulationJobRepository;
-import app.verirun.storage.SimulationStorageService;
-import app.verirun.storage.SimulationStorageService.Output;
+import app.verirun.service.WorkerWorkspaceService.AttemptWorkspace;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.sonus21.rqueue.annotation.RqueueListener;
 import org.slf4j.Logger;
@@ -20,14 +21,11 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 @Service
 @Profile("worker")
@@ -40,10 +38,12 @@ public class WorkerService {
     private final SimulationJobRepository jobRepository;
     private final VerilatorCommandBuilder commandBuilder;
     private final VerilogParserService parserService;
-    private final SimulationStorageService storageService;
     private final JobQueueService jobQueueService;
     private final WorkerWorkspaceService workspaceService;
     private final SimulationInputMaterializer inputMaterializer;
+    private final VerilatorOptionsValidator optionsValidator;
+    private final VerilogSanitizerService sanitizer;
+    private final SimulationOutputPublisher outputPublisher;
 
     private final int buildTimeoutSeconds;
     private final int runTimeoutSeconds;
@@ -53,18 +53,20 @@ public class WorkerService {
     private final int jobTimeoutSeconds;
     private final int maxRetries;
 
-    public WorkerService(DockerExecutor dockerExecutor, SimulationJobRepository jobRepository, VerilatorCommandBuilder commandBuilder, VerilogParserService parserService, SimulationStorageService storageService, JobQueueService jobQueueService,
-                         WorkerWorkspaceService workspaceService, SimulationInputMaterializer inputMaterializer, @Value("${app.worker.build-timeout-seconds:120}") int buildTimeoutSeconds, @Value("${app.worker.run-timeout-seconds:60}") int runTimeoutSeconds, @Value("${app.worker.max-memory-bytes:536870912}") long maxMemoryBytes,
+    public WorkerService(DockerExecutor dockerExecutor, SimulationJobRepository jobRepository, VerilatorCommandBuilder commandBuilder, VerilogParserService parserService, JobQueueService jobQueueService,
+                         WorkerWorkspaceService workspaceService, SimulationInputMaterializer inputMaterializer, VerilatorOptionsValidator optionsValidator, VerilogSanitizerService sanitizer, SimulationOutputPublisher outputPublisher, @Value("${app.worker.build-timeout-seconds:120}") int buildTimeoutSeconds, @Value("${app.worker.run-timeout-seconds:60}") int runTimeoutSeconds, @Value("${app.worker.max-memory-bytes:536870912}") long maxMemoryBytes,
                          @Value("${app.worker.cpu-limit:1}") double cpuLimit, @Value("${app.worker.max-log-size:100000}") int maxLogSize, @Value("${app.worker.job-timeout-seconds:180}") int jobTimeoutSeconds, @Value("${app.worker.max-retries:2}") int maxRetries) {
 
         this.dockerExecutor = dockerExecutor;
         this.jobRepository = jobRepository;
         this.commandBuilder = commandBuilder;
         this.parserService = parserService;
-        this.storageService = storageService;
         this.jobQueueService = jobQueueService;
         this.workspaceService = workspaceService;
         this.inputMaterializer = inputMaterializer;
+        this.optionsValidator = optionsValidator;
+        this.sanitizer = sanitizer;
+        this.outputPublisher = outputPublisher;
         this.buildTimeoutSeconds = buildTimeoutSeconds;
         this.runTimeoutSeconds = runTimeoutSeconds;
         this.maxMemoryBytes = maxMemoryBytes;
@@ -75,7 +77,7 @@ public class WorkerService {
     }
 
     @RqueueListener(value = "${app.queue.job-name:verirun:job-queue}", numRetries = "${app.worker.max-retries:2}")
-    public void processJob(JobMessage message) throws IOException {
+    public void processJob(JobMessage message) throws IOException, InterruptedException {
         String jobId = message.getJobId();
         Optional<SimulationJob> jobOpt = jobRepository.findByJobId(jobId);
 
@@ -104,23 +106,31 @@ public class WorkerService {
         job.setStatus(SimulationJob.JobStatus.RUNNING);
         job.setStartedAt(startedAt);
 
-        Path attemptWorkspace = null;
+        AttemptWorkspace attemptWorkspace = null;
 
         try {
+            optionsValidator.validate(job.getVerilatorOptions());
             attemptWorkspace = workspaceService.createAttemptWorkspace();
 
             UUID durableJobId = UUID.fromString(jobId);
-            inputMaterializer.materialize(durableJobId, job.isTestbenchExpected(), attemptWorkspace);
+            inputMaterializer.materialize(durableJobId, job.isTestbenchExpected(), attemptWorkspace.sandbox());
+            sanitizer.sanitizeFile(attemptWorkspace.sandbox().resolve("design.sv"));
+            if (job.isTestbenchExpected()) {
+                sanitizer.sanitizeFile(attemptWorkspace.sandbox().resolve("testbench.sv"));
+            }
 
-            ContainerResult result = executeSimulation(job, attemptWorkspace);
-            uploadArtifacts(attemptWorkspace, durableJobId, result);
+            ContainerResult result = executeSimulation(job, attemptWorkspace.sandbox());
+            String publishedLogs = outputPublisher.publish(durableJobId, attemptWorkspace, result.logs());
 
             job.setStatus(SimulationJob.JobStatus.COMPLETED);
-            job.setResultJson(MAPPER.writeValueAsString(result));
+            job.setResultJson(MAPPER.writeValueAsString(new ContainerResult(result.passed(), publishedLogs, result.exitCode(), result.needsSimulation())));
             job.setCompletedAt(Instant.now());
             jobRepository.save(job);
 
             log.info("Job {} completed and uploaded to storage", jobId);
+        } catch (UnsafeSimulationOutputException | SecurityPolicyViolationException e) {
+            log.warn("Job {} was rejected by the security policy", jobId, e);
+            rejectJob(job, e);
         } catch (Exception e) {
             log.error("Job {} failed", jobId, e);
             handleJobFailure(job, e);
@@ -152,6 +162,13 @@ public class WorkerService {
         }
     }
 
+    private void rejectJob(SimulationJob job, RuntimeException rejection) {
+        job.setStatus(SimulationJob.JobStatus.FAILED);
+        job.setErrorMessage(rejection.getMessage());
+        job.setCompletedAt(Instant.now());
+        jobRepository.save(job);
+    }
+
     private void handleJobFailure(SimulationJob job, Exception e) {
         int retryCount = job.getRetryCount() != null ? job.getRetryCount() : 0;
 
@@ -181,12 +198,12 @@ public class WorkerService {
         return "Worker execution failed";
     }
 
-    private ContainerResult executeSimulation(SimulationJob job, Path jobDir) throws IOException {
+    private ContainerResult executeSimulation(SimulationJob job, Path sandbox) throws IOException, InterruptedException {
 
         VerilatorOptions options = job.getVerilatorOptions();
         boolean hasTestbench = job.isTestbenchExpected();
 
-        Path targetFile = hasTestbench ? jobDir.resolve("testbench.sv") : jobDir.resolve("design.sv");
+        Path targetFile = hasTestbench ? sandbox.resolve("testbench.sv") : sandbox.resolve("design.sv");
 
         String topModule = parserService.resolveTopModule(targetFile);
         boolean usesUvm = parserService.detectUvmUsage(targetFile);
@@ -201,7 +218,7 @@ public class WorkerService {
 
         log.info("Executing verilator build for job {}", job.getJobId());
 
-        ContainerResult buildResult = dockerExecutor.runBuild(jobDir, buildCmd, !needsRun, maxMemoryBytes, cpuLimit, buildTimeoutSeconds, maxLogSize, job.getJobId());
+        ContainerResult buildResult = dockerExecutor.runBuild(sandbox, buildCmd, !needsRun, maxMemoryBytes, cpuLimit, buildTimeoutSeconds, maxLogSize, job.getJobId());
 
         if (!buildResult.passed()) {
             return buildResult;
@@ -210,66 +227,13 @@ public class WorkerService {
         if (needsRun) {
             String[] simCmd = commandBuilder.simulationCommand(topModule, options.simArgs());
 
-            return dockerExecutor.runSimulation(jobDir, simCmd, maxMemoryBytes, cpuLimit, runTimeoutSeconds, maxLogSize, buildResult.logs(), job.getJobId());
+            return dockerExecutor.runSimulation(sandbox, simCmd, maxMemoryBytes, cpuLimit, runTimeoutSeconds, maxLogSize, buildResult.logs(), job.getJobId());
         }
 
         return buildResult;
     }
 
-    private void uploadArtifacts(Path jobDir, UUID jobId, ContainerResult result) throws IOException {
-
-        Path logsFile = jobDir.resolve("simulation.log");
-        Files.writeString(logsFile, result.logs());
-        storageService.uploadOutput(jobId, Output.SIMULATION_LOG, logsFile);
-
-        List<Path> waveforms;
-
-        try (var paths = Files.list(jobDir)) {
-            waveforms = paths.filter(path -> path.getFileName().toString().toLowerCase().endsWith(".vcd")).toList();
-        }
-
-        if (waveforms.size() > 1) {
-            throw new IOException("Multiple waveform files were produced");
-        }
-
-        if (!waveforms.isEmpty()) {
-            storageService.uploadOutput(jobId, Output.WAVEFORM, waveforms.getFirst());
-
-            log.info("Uploaded waveform for job {}", jobId);
-        }
-
-        Path objDir = jobDir.resolve("obj_dir");
-
-        if (Files.isDirectory(objDir)) {
-            Path zipFile = jobDir.resolve("model.zip");
-            zipDirectory(objDir, zipFile);
-            storageService.uploadOutput(jobId, Output.MODEL, zipFile);
-
-            log.info("Uploaded model for job {}", jobId);
-        }
-    }
-
-    private void zipDirectory(Path sourceDir, Path zipFilePath) throws IOException {
-
-        List<Path> files;
-
-        try (var paths = Files.walk(sourceDir)) {
-            files = paths.filter(Files::isRegularFile).toList();
-        }
-
-        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(zipFilePath))) {
-
-            for (Path file : files) {
-                String entryName = sourceDir.relativize(file).toString().replace("\\", "/");
-
-                zip.putNextEntry(new ZipEntry(entryName));
-                Files.copy(file, zip);
-                zip.closeEntry();
-            }
-        }
-    }
-
-    private void cleanupAttemptWorkspace(Path attemptWorkspace, String jobId) {
+    private void cleanupAttemptWorkspace(AttemptWorkspace attemptWorkspace, String jobId) {
 
         if (attemptWorkspace == null) {
             return;

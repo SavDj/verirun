@@ -32,19 +32,21 @@ class JobQueueServiceTest {
     }
 
     @Test
-    void enqueueJob_shouldConfirmGeneratedMessageIdAndRejectMissingId() {
+    void enqueueJob_shouldConfirmGeneratedMessageIdAndRejectMissingOrBlankId() {
         when(messageEnqueuer.enqueue(eq("jobs"), any(JobMessage.class)))
                 .thenReturn("message-id")
-                .thenReturn(null);
+                .thenReturn(null)
+                .thenReturn(" ");
 
         assertThat(queueService.enqueueJob("one")).isEqualTo(CONFIRMED);
         assertThat(queueService.enqueueJob("two")).isEqualTo(NOT_CONFIRMED);
+        assertThat(queueService.enqueueJob("three")).isEqualTo(NOT_CONFIRMED);
 
         ArgumentCaptor<JobMessage> messageCaptor = ArgumentCaptor.forClass(JobMessage.class);
 
-        verify(messageEnqueuer, times(2)).enqueue(eq("jobs"), messageCaptor.capture());
+        verify(messageEnqueuer, times(3)).enqueue(eq("jobs"), messageCaptor.capture());
 
-        assertThat(messageCaptor.getAllValues()).extracting(JobMessage::getJobId).containsExactly("one", "two");
+        assertThat(messageCaptor.getAllValues()).extracting(JobMessage::getJobId).containsExactly("one", "two", "three");
     }
 
     @Test

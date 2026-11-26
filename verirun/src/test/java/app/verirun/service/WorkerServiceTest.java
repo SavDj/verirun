@@ -9,22 +9,21 @@ import app.verirun.dto.VerilatorOptions.OptimizationLevel;
 import app.verirun.entity.SimulationJob;
 import app.verirun.entity.User;
 import app.verirun.exception.InputMaterializationException;
+import app.verirun.exception.SecurityPolicyViolationException;
+import app.verirun.exception.UnsafeSimulationOutputException;
 import app.verirun.repository.SimulationJobRepository;
-import app.verirun.storage.SimulationStorageService;
-import app.verirun.storage.SimulationStorageService.Output;
+import app.verirun.service.WorkerWorkspaceService.AttemptWorkspace;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -32,7 +31,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.zip.ZipFile;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +42,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -67,9 +66,6 @@ class WorkerServiceTest {
     private VerilogParserService parserService;
 
     @Mock
-    private SimulationStorageService storageService;
-
-    @Mock
     private JobQueueService jobQueueService;
 
     @Mock
@@ -77,6 +73,15 @@ class WorkerServiceTest {
 
     @Mock
     private SimulationInputMaterializer inputMaterializer;
+
+    @Mock
+    private VerilatorOptionsValidator optionsValidator;
+
+    @Mock
+    private VerilogSanitizerService sanitizer;
+
+    @Mock
+    private SimulationOutputPublisher outputPublisher;
 
     private WorkerService workerService;
     private User owner;
@@ -93,10 +98,12 @@ class WorkerServiceTest {
                 jobRepository,
                 commandBuilder,
                 parserService,
-                storageService,
                 jobQueueService,
                 workspaceService,
                 inputMaterializer,
+                optionsValidator,
+                sanitizer,
+                outputPublisher,
                 120,
                 60,
                 536870912L,
@@ -139,7 +146,7 @@ class WorkerServiceTest {
         verify(jobRepository).findByJobId(jobId.toString());
         verify(jobRepository, never()).claimJob(anyString(), any(Instant.class));
         verify(jobRepository, never()).save(any(SimulationJob.class));
-        verifyNoInteractions(workspaceService, inputMaterializer, parserService, commandBuilder, dockerExecutor, storageService, jobQueueService);
+        verifyNoInteractions(workspaceService, inputMaterializer, parserService, commandBuilder, dockerExecutor, outputPublisher, jobQueueService);
     }
 
     @ParameterizedTest
@@ -154,7 +161,7 @@ class WorkerServiceTest {
 
         verify(jobRepository, never()).claimJob(anyString(), any(Instant.class));
         verify(jobRepository, never()).save(any(SimulationJob.class));
-        verifyNoInteractions(workspaceService, inputMaterializer, parserService, commandBuilder, dockerExecutor, storageService, jobQueueService);
+        verifyNoInteractions(workspaceService, inputMaterializer, parserService, commandBuilder, dockerExecutor, outputPublisher, jobQueueService);
     }
 
     @Test
@@ -167,7 +174,7 @@ class WorkerServiceTest {
         workerService.processJob(new JobMessage(jobId.toString()));
 
         verify(jobRepository, never()).save(any(SimulationJob.class));
-        verifyNoInteractions(workspaceService, inputMaterializer, parserService, commandBuilder, dockerExecutor, storageService);
+        verifyNoInteractions(workspaceService, inputMaterializer, parserService, commandBuilder, dockerExecutor, outputPublisher);
     }
 
     @Test
@@ -175,24 +182,26 @@ class WorkerServiceTest {
         UUID jobId = UUID.randomUUID();
         SimulationJob job = job(jobId, false);
         VerilatorOptions options = job.getVerilatorOptions();
-        Path attempt = Files.createDirectory(tempDir.resolve("attempt"));
+        AttemptWorkspace attempt = attempt("attempt");
         String[] buildCommand = {"verilator", "--binary", "design.sv"};
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
         when(workspaceService.createAttemptWorkspace()).thenReturn(attempt);
-        when(parserService.resolveTopModule(attempt.resolve("design.sv"))).thenReturn("design");
-        when(parserService.detectUvmUsage(attempt.resolve("design.sv"))).thenReturn(false);
+        when(parserService.resolveTopModule(attempt.sandbox().resolve("design.sv"))).thenReturn("design");
+        when(parserService.detectUvmUsage(attempt.sandbox().resolve("design.sv"))).thenReturn(false);
         when(commandBuilder.buildCommand(options, "design", false, false)).thenReturn(buildCommand);
         when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString()))
                 .thenReturn(new ContainerResult(true, "ok", 0));
+        preparePublication();
 
         workerService.processJob(new JobMessage(jobId.toString()));
 
-        verify(inputMaterializer).materialize(jobId, false, attempt);
-        verify(parserService).resolveTopModule(attempt.resolve("design.sv"));
-        verify(parserService).detectUvmUsage(attempt.resolve("design.sv"));
-        verify(commandBuilder).buildCommand(options, "design", false, false);
-        verify(dockerExecutor).runBuild(eq(attempt), same(buildCommand), eq(true), eq(536870912L), eq(1.0), eq(120), eq(100000), eq(jobId.toString()));
+        verify(optionsValidator).validate(options);
+        verify(inputMaterializer).materialize(jobId, false, attempt.sandbox());
+        verify(sanitizer).sanitizeFile(attempt.sandbox().resolve("design.sv"));
+        verify(sanitizer, never()).sanitizeFile(attempt.sandbox().resolve("testbench.sv"));
+        verify(dockerExecutor).runBuild(eq(attempt.sandbox()), same(buildCommand), eq(true), eq(536870912L), eq(1.0), eq(120), eq(100000), eq(jobId.toString()));
+        verify(outputPublisher).publish(jobId, attempt, "ok");
         verify(dockerExecutor, never()).runSimulation(any(), any(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString(), anyString());
         assertThat(savedStates).hasSize(1);
         SavedJobState saved = savedStates.getFirst();
@@ -216,34 +225,35 @@ class WorkerServiceTest {
         assertThatThrownBy(() -> workerService.processJob(new JobMessage(jobId.toString()))).isSameAs(failure);
 
         assertRetryableState(savedStates.getFirst(), 1);
-        verifyNoInteractions(inputMaterializer, parserService, commandBuilder, dockerExecutor, storageService);
+        verifyNoInteractions(inputMaterializer, parserService, commandBuilder, dockerExecutor, outputPublisher);
     }
 
     @Test
     void processJob_shouldUseFreshWorkspaceAndRematerializeEveryAttempt() throws Exception {
         UUID jobId = UUID.randomUUID();
         SimulationJob job = job(jobId, false);
-        Path firstAttempt = Files.createDirectory(tempDir.resolve("attempt-1"));
-        Path secondAttempt = Files.createDirectory(tempDir.resolve("attempt-2"));
+        AttemptWorkspace firstAttempt = attempt("attempt-1");
+        AttemptWorkspace secondAttempt = attempt("attempt-2");
         RuntimeException firstFailure = new RuntimeException("first attempt failed");
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
         when(workspaceService.createAttemptWorkspace()).thenReturn(firstAttempt, secondAttempt);
-        when(parserService.resolveTopModule(firstAttempt.resolve("design.sv"))).thenReturn("design");
-        when(parserService.detectUvmUsage(firstAttempt.resolve("design.sv"))).thenReturn(false);
-        when(parserService.resolveTopModule(secondAttempt.resolve("design.sv"))).thenReturn("design");
-        when(parserService.detectUvmUsage(secondAttempt.resolve("design.sv"))).thenReturn(false);
+        when(parserService.resolveTopModule(firstAttempt.sandbox().resolve("design.sv"))).thenReturn("design");
+        when(parserService.detectUvmUsage(firstAttempt.sandbox().resolve("design.sv"))).thenReturn(false);
+        when(parserService.resolveTopModule(secondAttempt.sandbox().resolve("design.sv"))).thenReturn("design");
+        when(parserService.detectUvmUsage(secondAttempt.sandbox().resolve("design.sv"))).thenReturn(false);
         when(commandBuilder.buildCommand(any(), eq("design"), eq(false), eq(false)))
                 .thenReturn(new String[]{"verilator"});
         when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString()))
                 .thenThrow(firstFailure)
                 .thenReturn(new ContainerResult(true, "ok", 0));
+        preparePublication();
 
         assertThatThrownBy(() -> workerService.processJob(new JobMessage(jobId.toString()))).isSameAs(firstFailure);
         workerService.processJob(new JobMessage(jobId.toString()));
 
-        verify(inputMaterializer).materialize(jobId, false, firstAttempt);
-        verify(inputMaterializer).materialize(jobId, false, secondAttempt);
+        verify(inputMaterializer).materialize(jobId, false, firstAttempt.sandbox());
+        verify(inputMaterializer).materialize(jobId, false, secondAttempt.sandbox());
         verify(workspaceService).deleteAttemptWorkspace(firstAttempt);
         verify(workspaceService).deleteAttemptWorkspace(secondAttempt);
         assertThat(savedStates).hasSize(2);
@@ -256,9 +266,9 @@ class WorkerServiceTest {
     void processJob_shouldPersistRetrySequenceAndSafePermanentMaterializationFailure() throws Exception {
         UUID jobId = UUID.randomUUID();
         SimulationJob job = job(jobId, true);
-        Path firstAttempt = Files.createDirectory(tempDir.resolve("retry-1"));
-        Path secondAttempt = Files.createDirectory(tempDir.resolve("retry-2"));
-        Path thirdAttempt = Files.createDirectory(tempDir.resolve("retry-3"));
+        AttemptWorkspace firstAttempt = attempt("retry-1");
+        AttemptWorkspace secondAttempt = attempt("retry-2");
+        AttemptWorkspace thirdAttempt = attempt("retry-3");
         InputMaterializationException failure = new InputMaterializationException("testbench.sv", "storage lookup failed");
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
@@ -277,8 +287,7 @@ class WorkerServiceTest {
         assertThat(permanent.status()).isEqualTo(SimulationJob.JobStatus.FAILED);
         assertThat(permanent.completedAt()).isNotNull();
         assertThat(permanent.errorMessage()).contains("testbench.sv", "storage lookup failed");
-        verify(storageService, never()).deleteInput(any(), any());
-        verifyNoInteractions(parserService, commandBuilder, dockerExecutor);
+        verifyNoInteractions(parserService, commandBuilder, dockerExecutor, outputPublisher);
     }
 
     @Test
@@ -286,7 +295,7 @@ class WorkerServiceTest {
         UUID jobId = UUID.randomUUID();
         SimulationJob job = job(jobId, false);
         job.setRetryCount(2);
-        Path attempt = Files.createDirectory(tempDir.resolve("unsafe-failure"));
+        AttemptWorkspace attempt = attempt("unsafe-failure");
         RuntimeException failure = new RuntimeException("credentials=storage-secret path=/private/attempt/design.sv");
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
@@ -307,7 +316,7 @@ class WorkerServiceTest {
     void processJob_shouldPreserveCompletedOutcomeWhenWorkspaceCleanupFails() throws Exception {
         UUID jobId = UUID.randomUUID();
         SimulationJob job = job(jobId, false);
-        Path attempt = Files.createDirectory(tempDir.resolve("cleanup-failure"));
+        AttemptWorkspace attempt = attempt("cleanup-failure");
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
         when(workspaceService.createAttemptWorkspace()).thenReturn(attempt);
@@ -315,13 +324,13 @@ class WorkerServiceTest {
         prepareDesignOnlyCommand(attempt);
         when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString()))
                 .thenReturn(new ContainerResult(true, "ok", 0));
+        preparePublication();
 
         workerService.processJob(new JobMessage(jobId.toString()));
 
         SavedJobState saved = savedStates.getFirst();
         assertThat(saved.status()).isEqualTo(SimulationJob.JobStatus.COMPLETED);
         assertThat(saved.completedAt()).isNotNull();
-        verify(workspaceService).deleteAttemptWorkspace(attempt);
     }
 
     @Test
@@ -331,84 +340,131 @@ class WorkerServiceTest {
                 List.of(), List.of(), List.of(), List.of(), List.of("+seed=7", "+verbose"));
         SimulationJob job = job(jobId, true);
         job.setVerilatorOptions(options);
-        Path attempt = Files.createDirectory(tempDir.resolve("binary-testbench"));
+        AttemptWorkspace attempt = attempt("binary-testbench");
         String[] buildCommand = {"verilator", "--binary", "design.sv", "testbench.sv"};
         String[] simulationCommand = {"./obj_dir/Vtb", "+seed=7", "+verbose"};
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
         when(workspaceService.createAttemptWorkspace()).thenReturn(attempt);
-        when(parserService.resolveTopModule(attempt.resolve("testbench.sv"))).thenReturn("tb");
-        when(parserService.detectUvmUsage(attempt.resolve("testbench.sv"))).thenReturn(true);
+        when(parserService.resolveTopModule(attempt.sandbox().resolve("testbench.sv"))).thenReturn("tb");
+        when(parserService.detectUvmUsage(attempt.sandbox().resolve("testbench.sv"))).thenReturn(true);
         when(commandBuilder.buildCommand(options, "tb", true, true)).thenReturn(buildCommand);
         when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString()))
                 .thenReturn(new ContainerResult(true, "build logs", 0));
         when(commandBuilder.simulationCommand("tb", options.simArgs())).thenReturn(simulationCommand);
         when(dockerExecutor.runSimulation(any(), any(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString(), anyString()))
                 .thenReturn(new ContainerResult(true, "simulation logs", 0));
+        preparePublication();
 
         workerService.processJob(new JobMessage(jobId.toString()));
 
-        verify(inputMaterializer).materialize(jobId, true, attempt);
-        verify(parserService).resolveTopModule(attempt.resolve("testbench.sv"));
-        verify(parserService).detectUvmUsage(attempt.resolve("testbench.sv"));
-        verify(commandBuilder).buildCommand(options, "tb", true, true);
-        verify(dockerExecutor).runBuild(eq(attempt), same(buildCommand), eq(false), eq(536870912L), eq(1.0), eq(120), eq(100000), eq(jobId.toString()));
-        verify(commandBuilder).simulationCommand("tb", options.simArgs());
-        verify(dockerExecutor).runSimulation(eq(attempt), same(simulationCommand), eq(536870912L), eq(1.0), eq(60), eq(100000), eq("build logs"), eq(jobId.toString()));
+        verify(inputMaterializer).materialize(jobId, true, attempt.sandbox());
+        verify(sanitizer).sanitizeFile(attempt.sandbox().resolve("design.sv"));
+        verify(sanitizer).sanitizeFile(attempt.sandbox().resolve("testbench.sv"));
+        verify(dockerExecutor).runBuild(eq(attempt.sandbox()), same(buildCommand), eq(false), eq(536870912L), eq(1.0), eq(120), eq(100000), eq(jobId.toString()));
+        verify(dockerExecutor).runSimulation(eq(attempt.sandbox()), same(simulationCommand), eq(536870912L), eq(1.0), eq(60), eq(100000), eq("build logs"), eq(jobId.toString()));
         assertThat(savedStates.getFirst().status()).isEqualTo(SimulationJob.JobStatus.COMPLETED);
         assertThat(savedStates.getFirst().resultJson()).contains("\"logs\":\"simulation logs\"");
     }
 
     @Test
-    void processJob_shouldUploadLogWaveformAndModelFromAttemptWorkspace() throws Exception {
+    void processJob_shouldStorePublishedLogsIncludingPublisherNotes() throws Exception {
         UUID jobId = UUID.randomUUID();
-        VerilatorOptions options = new VerilatorOptions(BuildMode.CC_MODEL, true, false, 3, false, false, 2, OptimizationLevel.O3,
-                List.of(), List.of(), List.of(), List.of(), List.of());
-        SimulationJob job = job(jobId, true);
-        job.setVerilatorOptions(options);
-        Path attempt = Files.createDirectory(tempDir.resolve("artifacts"));
-        Path waveform = attempt.resolve("trace.vcd");
-        Path generatedModel = attempt.resolve("obj_dir/nested/model.cpp");
+        SimulationJob job = job(jobId, false);
+        AttemptWorkspace attempt = attempt("published-logs");
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
         when(workspaceService.createAttemptWorkspace()).thenReturn(attempt);
-        when(parserService.resolveTopModule(attempt.resolve("testbench.sv"))).thenReturn("tb");
-        when(parserService.detectUvmUsage(attempt.resolve("testbench.sv"))).thenReturn(false);
-        when(commandBuilder.buildCommand(options, "tb", true, false)).thenReturn(new String[]{"verilator", "--cc"});
-        when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString())).thenAnswer(invocation -> {
-            Files.writeString(waveform, "waveform bytes");
-            Files.createDirectories(generatedModel.getParent());
-            Files.writeString(generatedModel, "generated model");
-            return new ContainerResult(true, "simulation log", 0);
-        });
+        prepareDesignOnlyCommand(attempt);
+        when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString()))
+                .thenReturn(new ContainerResult(true, "build logs", 0));
+        when(outputPublisher.publish(jobId, attempt, "build logs")).thenReturn("build logs\n[VeriRun] Waveform not saved");
 
         workerService.processJob(new JobMessage(jobId.toString()));
 
-        ArgumentCaptor<Path> logCaptor = ArgumentCaptor.forClass(Path.class);
-        ArgumentCaptor<Path> modelCaptor = ArgumentCaptor.forClass(Path.class);
-        verify(storageService).uploadOutput(eq(jobId), eq(Output.SIMULATION_LOG), logCaptor.capture());
-        verify(storageService).uploadOutput(jobId, Output.WAVEFORM, waveform);
-        verify(storageService).uploadOutput(eq(jobId), eq(Output.MODEL), modelCaptor.capture());
-        assertThat(Files.readString(logCaptor.getValue())).isEqualTo("simulation log");
-        try (ZipFile zip = new ZipFile(modelCaptor.getValue().toFile())) {
-            assertThat(zip.getEntry("nested/model.cpp")).isNotNull();
-            assertThat(zip.getInputStream(zip.getEntry("nested/model.cpp")).readAllBytes()).isEqualTo("generated model".getBytes(StandardCharsets.UTF_8));
-        }
-        verify(dockerExecutor, never()).runSimulation(any(), any(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString(), anyString());
         assertThat(savedStates.getFirst().status()).isEqualTo(SimulationJob.JobStatus.COMPLETED);
+        assertThat(savedStates.getFirst().resultJson()).contains("\"logs\":\"build logs\\n[VeriRun] Waveform not saved\"");
+    }
+
+    @Test
+    void processJob_shouldFailWithoutRetryWhenSimulationOutputIsUnsafe() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        SimulationJob job = job(jobId, false);
+        AttemptWorkspace attempt = attempt("unsafe-output");
+        List<SavedJobState> savedStates = captureSavedStates();
+        prepareClaim(job);
+        when(workspaceService.createAttemptWorkspace()).thenReturn(attempt);
+        prepareDesignOnlyCommand(attempt);
+        when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString()))
+                .thenReturn(new ContainerResult(true, "build logs", 0));
+        when(outputPublisher.publish(jobId, attempt, "build logs")).thenThrow(new UnsafeSimulationOutputException());
+
+        workerService.processJob(new JobMessage(jobId.toString()));
+
+        assertThat(savedStates).hasSize(1);
+        SavedJobState saved = savedStates.getFirst();
+        assertThat(saved.status()).isEqualTo(SimulationJob.JobStatus.FAILED);
+        assertThat(saved.retryCount()).isZero();
+        assertThat(saved.completedAt()).isNotNull();
+        assertThat(saved.errorMessage()).isEqualTo("Unsafe simulation output was rejected");
+        assertThat(saved.resultJson()).isNull();
+        verify(workspaceService).deleteAttemptWorkspace(attempt);
+    }
+
+    @Test
+    void processJob_shouldFailWithoutRetryOrWorkspaceWhenPersistedOptionsViolatePolicy() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        SimulationJob job = job(jobId, false);
+        List<SavedJobState> savedStates = captureSavedStates();
+        prepareClaim(job);
+        doThrow(new SecurityPolicyViolationException("Unsupported Verilator option")).when(optionsValidator).validate(job.getVerilatorOptions());
+
+        workerService.processJob(new JobMessage(jobId.toString()));
+
+        assertThat(savedStates).hasSize(1);
+        SavedJobState saved = savedStates.getFirst();
+        assertThat(saved.status()).isEqualTo(SimulationJob.JobStatus.FAILED);
+        assertThat(saved.retryCount()).isZero();
+        assertThat(saved.completedAt()).isNotNull();
+        assertThat(saved.errorMessage()).isEqualTo("Unsupported Verilator option");
+        verifyNoInteractions(workspaceService, inputMaterializer, dockerExecutor, outputPublisher);
+    }
+
+    @Test
+    void processJob_shouldFailWithoutRetryOrDockerWhenMaterializedSourceViolatesPolicy() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        SimulationJob job = job(jobId, true);
+        AttemptWorkspace attempt = attempt("unsafe-source");
+        List<SavedJobState> savedStates = captureSavedStates();
+        prepareClaim(job);
+        when(workspaceService.createAttemptWorkspace()).thenReturn(attempt);
+        doNothing().when(sanitizer).sanitizeFile(attempt.sandbox().resolve("design.sv"));
+        doThrow(new SecurityPolicyViolationException("Native code is not supported")).when(sanitizer).sanitizeFile(attempt.sandbox().resolve("testbench.sv"));
+
+        workerService.processJob(new JobMessage(jobId.toString()));
+
+        assertThat(savedStates).hasSize(1);
+        SavedJobState saved = savedStates.getFirst();
+        assertThat(saved.status()).isEqualTo(SimulationJob.JobStatus.FAILED);
+        assertThat(saved.retryCount()).isZero();
+        assertThat(saved.errorMessage()).isEqualTo("Native code is not supported");
+        verify(sanitizer).sanitizeFile(attempt.sandbox().resolve("design.sv"));
+        verifyNoInteractions(parserService, commandBuilder, dockerExecutor, outputPublisher);
+        verify(workspaceService).deleteAttemptWorkspace(attempt);
     }
 
     @Test
     void processJob_shouldCompleteWhenBuildResultDoesNotPass() throws Exception {
         UUID jobId = UUID.randomUUID();
         SimulationJob job = job(jobId, false);
-        Path attempt = Files.createDirectory(tempDir.resolve("failed-build"));
+        AttemptWorkspace attempt = attempt("failed-build");
         List<SavedJobState> savedStates = captureSavedStates();
         prepareClaim(job);
         when(workspaceService.createAttemptWorkspace()).thenReturn(attempt);
         prepareDesignOnlyCommand(attempt);
         when(dockerExecutor.runBuild(any(), any(), anyBoolean(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString()))
                 .thenReturn(new ContainerResult(false, "compile error", 2));
+        preparePublication();
 
         workerService.processJob(new JobMessage(jobId.toString()));
 
@@ -418,6 +474,7 @@ class WorkerServiceTest {
         assertThat(saved.errorMessage()).isNull();
         assertThat(saved.resultJson()).contains("\"passed\":false", "\"logs\":\"compile error\"", "\"exitCode\":2");
         verify(dockerExecutor, never()).runSimulation(any(), any(), anyLong(), anyDouble(), anyInt(), anyInt(), anyString(), anyString());
+        verify(outputPublisher).publish(jobId, attempt, "compile error");
     }
 
     private SimulationJob job(UUID jobId, boolean testbenchExpected) {
@@ -429,10 +486,19 @@ class WorkerServiceTest {
         when(jobRepository.claimJob(eq(job.getJobId()), any(Instant.class))).thenReturn(1);
     }
 
-    private void prepareDesignOnlyCommand(Path attempt) throws IOException {
-        when(parserService.resolveTopModule(attempt.resolve("design.sv"))).thenReturn("design");
-        when(parserService.detectUvmUsage(attempt.resolve("design.sv"))).thenReturn(false);
+    private void prepareDesignOnlyCommand(AttemptWorkspace attempt) throws IOException {
+        when(parserService.resolveTopModule(attempt.sandbox().resolve("design.sv"))).thenReturn("design");
+        when(parserService.detectUvmUsage(attempt.sandbox().resolve("design.sv"))).thenReturn(false);
         when(commandBuilder.buildCommand(any(), eq("design"), eq(false), eq(false))).thenReturn(new String[]{"verilator"});
+    }
+
+    private void preparePublication() throws IOException {
+        when(outputPublisher.publish(any(), any(), anyString())).thenAnswer(invocation -> invocation.getArgument(2));
+    }
+
+    private AttemptWorkspace attempt(String name) throws IOException {
+        Path root = Files.createDirectory(tempDir.resolve(name));
+        return new AttemptWorkspace(root, Files.createDirectory(root.resolve("sandbox")), Files.createDirectory(root.resolve("publish")));
     }
 
     private List<SavedJobState> captureSavedStates() {

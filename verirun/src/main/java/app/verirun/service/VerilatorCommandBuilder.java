@@ -8,11 +8,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 @Service
 public class VerilatorCommandBuilder {
-    private static final Pattern DANGEROUS_EXTRA_FLAGS = Pattern.compile("(-CFLAGS|-LDFLAGS|-LDLIBS|--exe|--build|--make)");
 
     private final String uvmHome;
 
@@ -79,7 +77,6 @@ public class VerilatorCommandBuilder {
 
         for (String flag : options.extraFlags()) {
             if (!flag.isBlank()) {
-                validateExtraFlag(flag);
                 cmd.add(flag);
             }
         }
@@ -118,12 +115,6 @@ public class VerilatorCommandBuilder {
     private void addPrefixedFlags(List<String> cmd, List<String> flags, String prefix) {
         for (String flag : flags) {
             if (!flag.isBlank()) cmd.add(prefix + flag);
-        }
-    }
-
-    private void validateExtraFlag(String flag) {
-        if (DANGEROUS_EXTRA_FLAGS.matcher(flag).find()) {
-            throw new SecurityException("Security Violation: Dangerous Verilator flag detected: " + flag);
         }
     }
 }

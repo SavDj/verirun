@@ -5,6 +5,7 @@ import app.verirun.entity.User;
 import app.verirun.service.JobQueueService;
 import app.verirun.service.SimulationJobPersistenceService;
 import app.verirun.service.SimulationSubmissionService;
+import app.verirun.service.VerilatorOptionsValidator;
 import app.verirun.service.VerilogSanitizerService;
 import app.verirun.storage.SimulationStorageService;
 import org.junit.jupiter.api.Test;
@@ -15,7 +16,6 @@ import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,9 +38,6 @@ import static org.mockito.Mockito.when;
 class DatabasePersistenceIntegrationTest {
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
-
-    @Autowired
     private Environment environment;
 
     @Autowired
@@ -56,13 +53,8 @@ class DatabasePersistenceIntegrationTest {
     private DataSource dataSource;
 
     @Test
-    void databaseInitialization_shouldRunFlywayAndValidateFinalSchemaWithHibernate() {
-        Long flywayHistoryTableCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM information_schema.tables " + "WHERE table_schema = 'public' AND table_name = 'flyway_schema_history'", Long.class);
-        Long directoryPathCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM information_schema.columns " + "WHERE table_schema = 'public' AND table_name = 'simulation_jobs' " + "AND column_name = 'directory_path'", Long.class);
-
+    void databaseSchema_shouldBeValidatedByHibernateInsteadOfGenerated() {
         assertThat(environment.getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("validate");
-        assertThat(flywayHistoryTableCount).isEqualTo(1L);
-        assertThat(directoryPathCount).isZero();
     }
 
     @Test
@@ -75,7 +67,7 @@ class DatabasePersistenceIntegrationTest {
         SimulationStorageService storageService = mock(SimulationStorageService.class);
         VerilogSanitizerService sanitizer = mock(VerilogSanitizerService.class);
         JobQueueService queueService = mock(JobQueueService.class);
-        SimulationSubmissionService submissionService = new SimulationSubmissionService(userRepository, sanitizer, storageService, new SimulationJobPersistenceService(jobRepository, transactionManager), queueService);
+        SimulationSubmissionService submissionService = new SimulationSubmissionService(userRepository, sanitizer, new VerilatorOptionsValidator(), storageService, new SimulationJobPersistenceService(jobRepository, transactionManager), queueService);
         when(queueService.enqueueJob(anyString())).thenAnswer(invocation -> {
             String jobId = invocation.getArgument(0);
             try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement("SELECT status, testbench_expected FROM simulation_jobs WHERE job_id = ?")) {

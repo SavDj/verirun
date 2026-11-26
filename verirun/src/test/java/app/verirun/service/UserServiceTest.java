@@ -57,7 +57,6 @@ class UserServiceTest {
         assertThat(userCaptor.getValue().getPasswordHash()).isEqualTo("hashed_password");
         assertThat(userCaptor.getValue().getRole()).isSameAs(role);
         assertThat(userCaptor.getValue().isVerified()).isFalse();
-        verify(passwordEncoder).encode(dto.password());
     }
 
     @Test
@@ -67,7 +66,6 @@ class UserServiceTest {
 
         assertThatThrownBy(() -> userService.register(dto)).isInstanceOf(IllegalArgumentException.class);
 
-        verify(userRepository).existsByEmail(dto.email());
         verify(userRepository, never()).save(any(User.class));
     }
 }

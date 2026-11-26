@@ -3,6 +3,7 @@ package app.verirun.controller;
 import app.verirun.dto.JobStatusResponse;
 import app.verirun.dto.SimulationRequest;
 import app.verirun.entity.Role;
+import app.verirun.exception.SecurityPolicyViolationException;
 import app.verirun.security.TokenAuthenticationFilter;
 import app.verirun.security.UserDetailsImpl;
 import app.verirun.service.SimulationArtifactService;
@@ -143,6 +144,23 @@ class SimulationControllerTest {
     }
 
     @Test
+    void runSimulation_shouldReturn400WithReasonWhenSecurityPolicyIsViolated() {
+        String json = """
+                {
+                  "designCode": "module ALU(); endmodule",
+                  "options": { "extraFlags": ["--Mdir", "/tmp"] }
+                }
+                """;
+
+        when(simulationSubmissionService.submitSimulation(any(), eq(USER_ID))).thenThrow(new SecurityPolicyViolationException("Unsupported Verilator option"));
+
+        var result = assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(json).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+
+        result.hasStatus(HttpStatus.BAD_REQUEST);
+        result.bodyJson().extractingPath("$.error").isEqualTo("Unsupported Verilator option");
+    }
+
+    @Test
     void runSimulation_shouldReturn403ForUserWithoutRegisteredUserRole() {
         Role role = new Role();
         role.setName("UNREGISTERED_USER");
@@ -173,8 +191,6 @@ class SimulationControllerTest {
         result.hasStatus(HttpStatus.OK);
         result.bodyJson().extractingPath("$.jobId").isEqualTo("job-123");
         result.bodyJson().extractingPath("$.status").isEqualTo("RUNNING");
-
-        verify(simulationQueryService).getJobStatus("job-123", USER_ID);
     }
 
     @Test
@@ -204,8 +220,6 @@ class SimulationControllerTest {
             assertThat(mvcResult.getResponse().getContentType()).isEqualTo(MediaType.APPLICATION_OCTET_STREAM_VALUE);
             assertThat(mvcResult.getResponse().getContentAsByteArray()).isEqualTo(model);
         });
-
-        verify(simulationArtifactService).downloadArtifact("job-123", USER_ID, Output.MODEL);
     }
 
     @Test

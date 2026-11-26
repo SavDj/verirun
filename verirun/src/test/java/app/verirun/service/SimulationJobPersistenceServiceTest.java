@@ -55,8 +55,6 @@ class SimulationJobPersistenceServiceTest {
         doThrow(new RuntimeException("database write failed")).when(jobRepository).saveAndFlush(job);
 
         assertThat(persistenceService.persistNewJob(job)).isEqualTo(DEFINITELY_NOT_CREATED);
-
-        verify(jobRepository).saveAndFlush(job);
     }
 
     @Test

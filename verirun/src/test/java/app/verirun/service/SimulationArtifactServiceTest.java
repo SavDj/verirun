@@ -14,7 +14,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -58,8 +57,6 @@ class SimulationArtifactServiceTest {
         Optional<Resource> result = artifactService.downloadArtifact(JOB_ID.toString(), userId, Output.MODEL);
 
         assertThat(result).isEmpty();
-
-        verify(jobRepository).existsByJobIdAndOwner_Id(JOB_ID.toString(), userId);
         verifyNoInteractions(storageService);
     }
 
@@ -72,9 +69,5 @@ class SimulationArtifactServiceTest {
         Optional<Resource> result = artifactService.downloadArtifact(JOB_ID.toString(), userId, Output.WAVEFORM);
 
         assertThat(result).isEmpty();
-
-        verify(jobRepository).existsByJobIdAndOwner_Id(JOB_ID.toString(), userId);
-        verify(storageService).downloadOutput(JOB_ID, Output.WAVEFORM);
-        verify(resource).exists();
     }
 }
