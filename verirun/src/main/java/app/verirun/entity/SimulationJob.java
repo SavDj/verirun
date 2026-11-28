@@ -40,6 +40,9 @@ public class SimulationJob {
 
     private Instant completedAt;
 
+    @Column(nullable = false)
+    private Instant queuedAt;
+
     @Column(length = 10000)
     private String resultJson;
 
@@ -56,6 +59,7 @@ public class SimulationJob {
         this.testbenchExpected = testbenchExpected;
         this.verilatorOptions = options;
         this.createdAt = Instant.now();
+        this.queuedAt = createdAt;
     }
 
     public UUID getId() {
@@ -132,6 +136,14 @@ public class SimulationJob {
 
     public void setCompletedAt(Instant completedAt) {
         this.completedAt = completedAt;
+    }
+
+    public Instant getQueuedAt() {
+        return queuedAt;
+    }
+
+    public void setQueuedAt(Instant queuedAt) {
+        this.queuedAt = queuedAt;
     }
 
     public String getResultJson() {

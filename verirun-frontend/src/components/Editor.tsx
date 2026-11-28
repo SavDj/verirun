@@ -33,6 +33,17 @@ function saveToStorage(key: string, value: string) {
   }
 }
 
+const LOGS_UNAVAILABLE = 'Simulation logs are unavailable.';
+
+async function fetchSimulationLogs(jobId: string): Promise<string> {
+  try {
+    const res = await fetch(`/api/v1/jobs/${jobId}/logs`, { credentials: 'include' });
+    return res.ok ? await res.text() : LOGS_UNAVAILABLE;
+  } catch {
+    return LOGS_UNAVAILABLE;
+  }
+}
+
 function parseFlags(value: string): string[] {
   if (!value) return [];
   return value.split(/\s+/).map(s => s.trim()).filter(s => s.length > 0);
@@ -162,7 +173,8 @@ const Editor: React.FC = () => {
           clearInterval(pollInterval);
           try {
             const result = JSON.parse(job.result);
-            setLogs(prev => [...prev, 'Simulation completed!', ...(result.logs ? [result.logs] : [])]);
+            const simulationLogs = await fetchSimulationLogs(id);
+            setLogs(prev => [...prev, 'Simulation completed!', ...(simulationLogs ? [simulationLogs] : [])]);
             setSimulationPassed(result.passed);
             setJobBuildMode(job.buildMode);
           } catch {

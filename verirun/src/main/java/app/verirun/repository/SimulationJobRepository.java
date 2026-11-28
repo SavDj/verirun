@@ -25,8 +25,35 @@ public interface SimulationJobRepository extends JpaRepository<SimulationJob, UU
     @Modifying
     @Transactional
     @Query("UPDATE SimulationJob j SET j.status = 'RUNNING', j.startedAt = :now " +
-            "WHERE j.jobId = :jobId AND j.status = 'PENDING'")
-    int claimJob(@Param("jobId") String jobId, @Param("now") Instant now);
+            "WHERE j.jobId = :jobId AND j.status = 'PENDING' AND j.retryCount = :retryCount")
+    int claimJob(@Param("jobId") String jobId, @Param("retryCount") int retryCount, @Param("now") Instant now);
+
+    @Modifying
+    @Transactional
+    @Query("UPDATE SimulationJob j SET j.status = 'COMPLETED', j.resultJson = :resultJson, j.completedAt = :now " +
+            "WHERE j.jobId = :jobId AND j.status = 'RUNNING' AND j.retryCount = :retryCount")
+    int completeAttempt(@Param("jobId") String jobId, @Param("retryCount") int retryCount, @Param("resultJson") String resultJson, @Param("now") Instant now);
+
+    @Modifying
+    @Transactional
+    @Query("UPDATE SimulationJob j SET j.status = 'FAILED', j.errorMessage = :errorMessage, j.completedAt = :now " +
+            "WHERE j.jobId = :jobId AND j.status = 'RUNNING' AND j.retryCount = :retryCount")
+    int failAttempt(@Param("jobId") String jobId, @Param("retryCount") int retryCount, @Param("errorMessage") String errorMessage, @Param("now") Instant now);
+
+    @Modifying
+    @Transactional
+    @Query("UPDATE SimulationJob j SET j.status = 'PENDING', j.retryCount = j.retryCount + 1, j.startedAt = null, j.queuedAt = :now " +
+            "WHERE j.jobId = :jobId AND j.status = 'RUNNING' AND j.retryCount = :retryCount")
+    int retryAttempt(@Param("jobId") String jobId, @Param("retryCount") int retryCount, @Param("now") Instant now);
+
+    @Modifying
+    @Transactional
+    @Query("UPDATE SimulationJob j SET j.queuedAt = :now " +
+            "WHERE j.jobId = :jobId AND j.status = 'PENDING' AND j.queuedAt <= :cutoff")
+    int requeuePendingJob(@Param("jobId") String jobId, @Param("cutoff") Instant cutoff, @Param("now") Instant now);
+
+    @Query("SELECT j.jobId FROM SimulationJob j WHERE j.status = 'PENDING' AND j.queuedAt <= :cutoff")
+    List<String> findAbandonedPendingJobIds(@Param("cutoff") Instant cutoff);
 
     @Query("""
                 SELECT j FROM SimulationJob j

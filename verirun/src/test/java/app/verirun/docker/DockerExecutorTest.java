@@ -91,9 +91,9 @@ class DockerExecutorTest {
         DockerExecutor.ContainerResult simulation = executor.runSimulation(sandbox, new String[]{"./obj_dir/Vtb"}, 512L, 1.5, 1, 1000, "build logs", "job-1");
 
         verify(createCommand, times(2)).withUser(Files.getAttribute(sandbox, "unix:uid") + ":" + Files.getAttribute(sandbox, "unix:gid"));
-        ArgumentCaptor<HostConfig> hostConfigs = ArgumentCaptor.forClass(HostConfig.class);
-        verify(createCommand, times(2)).withHostConfig(hostConfigs.capture());
-        for (HostConfig hostConfig : hostConfigs.getAllValues()) {
+        ArgumentCaptor<HostConfig> hostConfigCaptor = ArgumentCaptor.forClass(HostConfig.class);
+        verify(createCommand, times(2)).withHostConfig(hostConfigCaptor.capture());
+        for (HostConfig hostConfig : hostConfigCaptor.getAllValues()) {
             assertThat(hostConfig.getBinds()).hasSize(1);
             assertThat(hostConfig.getBinds()[0].getPath()).isEqualTo(sandbox.toAbsolutePath().toString());
             assertThat(hostConfig.getBinds()[0].getVolume().getPath()).isEqualTo("/workspace");

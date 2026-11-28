@@ -7,6 +7,7 @@ import app.verirun.dto.VerilatorOptions;
 import app.verirun.dto.VerilatorOptions.BuildMode;
 import app.verirun.entity.SimulationJob;
 import app.verirun.exception.InputMaterializationException;
+import app.verirun.exception.InvalidCodeException;
 import app.verirun.exception.SecurityPolicyViolationException;
 import app.verirun.exception.UnsafeSimulationOutputException;
 import app.verirun.repository.SimulationJobRepository;
@@ -23,7 +24,6 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -33,6 +33,7 @@ public class WorkerService {
 
     private static final Logger log = LoggerFactory.getLogger(WorkerService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String WORKER_FAILURE = "Worker execution failed";
 
     private final DockerExecutor dockerExecutor;
     private final SimulationJobRepository jobRepository;
@@ -76,7 +77,7 @@ public class WorkerService {
         this.maxRetries = maxRetries;
     }
 
-    @RqueueListener(value = "${app.queue.job-name:verirun:job-queue}", numRetries = "${app.worker.max-retries:2}")
+    @RqueueListener(value = "${app.queue.job-name:verirun:job-queue}", numRetries = "#{${app.worker.max-retries:2} + 1}")
     public void processJob(JobMessage message) throws IOException, InterruptedException {
         String jobId = message.getJobId();
         Optional<SimulationJob> jobOpt = jobRepository.findByJobId(jobId);
@@ -93,8 +94,8 @@ public class WorkerService {
             return;
         }
 
-        Instant startedAt = Instant.now();
-        int claimed = jobRepository.claimJob(jobId, startedAt);
+        int attempt = job.getRetryCount();
+        int claimed = jobRepository.claimJob(jobId, attempt, Instant.now());
 
         if (claimed == 0) {
             log.warn("Job {} was already claimed by another worker or is not in PENDING state", jobId);
@@ -102,9 +103,6 @@ public class WorkerService {
         }
 
         log.info("Successfully claimed and processing job {}", jobId);
-
-        job.setStatus(SimulationJob.JobStatus.RUNNING);
-        job.setStartedAt(startedAt);
 
         AttemptWorkspace attemptWorkspace = null;
 
@@ -120,21 +118,23 @@ public class WorkerService {
             }
 
             ContainerResult result = executeSimulation(job, attemptWorkspace.sandbox());
-            String publishedLogs = outputPublisher.publish(durableJobId, attemptWorkspace, result.logs());
+            outputPublisher.publish(durableJobId, attemptWorkspace, result.logs());
 
-            job.setStatus(SimulationJob.JobStatus.COMPLETED);
-            job.setResultJson(MAPPER.writeValueAsString(new ContainerResult(result.passed(), publishedLogs, result.exitCode(), result.needsSimulation())));
-            job.setCompletedAt(Instant.now());
-            jobRepository.save(job);
+            String outcome = MAPPER.createObjectNode().put("passed", result.passed()).put("exitCode", result.exitCode()).put("needsSimulation", result.needsSimulation()).toString();
+            jobRepository.completeAttempt(jobId, attempt, outcome, Instant.now());
 
             log.info("Job {} completed and uploaded to storage", jobId);
-        } catch (UnsafeSimulationOutputException | SecurityPolicyViolationException e) {
-            log.warn("Job {} was rejected by the security policy", jobId, e);
-            rejectJob(job, e);
+        } catch (UnsafeSimulationOutputException | SecurityPolicyViolationException | InvalidCodeException e) {
+            log.warn("Job {} was rejected", jobId, e);
+            jobRepository.failAttempt(jobId, attempt, e.getMessage(), Instant.now());
         } catch (Exception e) {
-            log.error("Job {} failed", jobId, e);
-            handleJobFailure(job, e);
-            throw e;
+            if (attempt < maxRetries) {
+                log.warn("Job {} failed, retrying (attempt {}/{})", jobId, attempt + 1, maxRetries, e);
+                jobRepository.retryAttempt(jobId, attempt, Instant.now());
+                throw e;
+            }
+            log.error("Job {} failed permanently after {} retries", jobId, maxRetries, e);
+            jobRepository.failAttempt(jobId, attempt, permanentErrorMessage(e), Instant.now());
         } finally {
             cleanupAttemptWorkspace(attemptWorkspace, jobId);
         }
@@ -142,52 +142,32 @@ public class WorkerService {
 
     @Scheduled(fixedDelay = 30000)
     public void recoverStuckJobs() {
-        Instant cutoff = Instant.now().minusSeconds(jobTimeoutSeconds);
-        List<SimulationJob> stuckJobs = jobRepository.findStuckJobs(cutoff);
+        Instant now = Instant.now();
 
-        for (SimulationJob job : stuckJobs) {
-            log.warn("Recovering stuck job {} (running since {})", job.getJobId(), job.getStartedAt());
+        for (SimulationJob job : jobRepository.findStuckJobs(now.minusSeconds(jobTimeoutSeconds))) {
+            int attempt = job.getRetryCount();
 
-            job.setStatus(SimulationJob.JobStatus.PENDING);
-            job.setStartedAt(null);
-            jobRepository.save(job);
-
-            JobQueueService.PublicationResult publicationResult = jobQueueService.enqueueJob(job.getJobId());
-
-            if (publicationResult == JobQueueService.PublicationResult.CONFIRMED) {
-                log.info("Re-enqueued stuck job {}", job.getJobId());
-            } else {
-                log.warn("Queue publication was not confirmed for recovered stuck job {}", job.getJobId());
+            if (attempt >= maxRetries) {
+                log.warn("Failing stuck job {} (running since {})", job.getJobId(), job.getStartedAt());
+                jobRepository.failAttempt(job.getJobId(), attempt, WORKER_FAILURE, now);
+            } else if (jobRepository.retryAttempt(job.getJobId(), attempt, now) == 1) {
+                log.warn("Recovering stuck job {} (running since {})", job.getJobId(), job.getStartedAt());
+                jobQueueService.enqueueJob(job.getJobId());
             }
         }
     }
 
-    private void rejectJob(SimulationJob job, RuntimeException rejection) {
-        job.setStatus(SimulationJob.JobStatus.FAILED);
-        job.setErrorMessage(rejection.getMessage());
-        job.setCompletedAt(Instant.now());
-        jobRepository.save(job);
-    }
+    @Scheduled(fixedDelay = 30000)
+    public void requeueAbandonedJobs() {
+        Instant now = Instant.now();
+        Instant cutoff = now.minusSeconds(jobTimeoutSeconds);
 
-    private void handleJobFailure(SimulationJob job, Exception e) {
-        int retryCount = job.getRetryCount() != null ? job.getRetryCount() : 0;
-
-        if (retryCount < maxRetries) {
-            job.setRetryCount(retryCount + 1);
-            job.setStatus(SimulationJob.JobStatus.PENDING);
-            job.setStartedAt(null);
-            job.setCompletedAt(null);
-
-            log.warn("Job {} failed, retrying (attempt {}/{})", job.getJobId(), retryCount + 1, maxRetries);
-        } else {
-            job.setStatus(SimulationJob.JobStatus.FAILED);
-            job.setErrorMessage(permanentErrorMessage(e));
-            job.setCompletedAt(Instant.now());
-
-            log.error("Job {} failed permanently after {} retries", job.getJobId(), maxRetries, e);
+        for (String jobId : jobRepository.findAbandonedPendingJobIds(cutoff)) {
+            if (jobRepository.requeuePendingJob(jobId, cutoff, now) == 1) {
+                log.warn("Re-enqueuing job {} that has waited in the queue since before {}", jobId, cutoff);
+                jobQueueService.enqueueJob(jobId);
+            }
         }
-
-        jobRepository.save(job);
     }
 
     private String permanentErrorMessage(Exception exception) {
@@ -195,7 +175,7 @@ public class WorkerService {
             return exception.getMessage();
         }
 
-        return "Worker execution failed";
+        return WORKER_FAILURE;
     }
 
     private ContainerResult executeSimulation(SimulationJob job, Path sandbox) throws IOException, InterruptedException {
@@ -209,7 +189,7 @@ public class WorkerService {
         boolean usesUvm = parserService.detectUvmUsage(targetFile);
 
         if (usesUvm && !hasTestbench) {
-            throw new IllegalArgumentException("Testbench is required for UVM mode");
+            throw new InvalidCodeException("Testbench is required for UVM mode");
         }
 
         String[] buildCmd = commandBuilder.buildCommand(options, topModule, hasTestbench, usesUvm);

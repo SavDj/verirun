@@ -58,7 +58,7 @@ class SimulationOutputPublisherTest {
         Files.createDirectories(workspace.sandbox().resolve("obj_dir/nested"));
         Files.writeString(workspace.sandbox().resolve("obj_dir/nested/model.cpp"), "generated model");
 
-        String logs = publisher.publish(jobId, workspace, "docker logs");
+        publisher.publish(jobId, workspace, "docker logs");
 
         Path stagedLog = workspace.publish().resolve("simulation.log");
         Path stagedWaveform = workspace.publish().resolve("waveform.vcd");
@@ -66,7 +66,6 @@ class SimulationOutputPublisherTest {
         verify(storageService).uploadOutput(jobId, Output.SIMULATION_LOG, stagedLog);
         verify(storageService).uploadOutput(jobId, Output.WAVEFORM, stagedWaveform);
         verify(storageService).uploadOutput(jobId, Output.MODEL, stagedModel);
-        assertThat(logs).isEqualTo("docker logs");
         assertThat(Files.readString(stagedLog)).isEqualTo("docker logs");
         assertThat(Files.readString(stagedWaveform)).isEqualTo("waveform");
         try (ZipFile zip = new ZipFile(stagedModel.toFile())) {
@@ -97,10 +96,9 @@ class SimulationOutputPublisherTest {
         Files.writeString(workspace.sandbox().resolve("first.vcd"), "first");
         Files.writeString(workspace.sandbox().resolve("second.VCD"), "second");
 
-        String logs = publisher.publish(jobId, workspace, "logs");
+        publisher.publish(jobId, workspace, "logs");
 
-        assertThat(logs).startsWith("logs").contains("Waveform not saved");
-        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).isEqualTo(logs);
+        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).startsWith("logs").contains("Waveform not saved");
         verify(storageService, never()).uploadOutput(eq(jobId), eq(Output.WAVEFORM), any());
     }
 
@@ -110,10 +108,9 @@ class SimulationOutputPublisherTest {
         AttemptWorkspace workspace = workspace("large-vcd");
         sparseFile(workspace.sandbox().resolve("trace.vcd"), MEBIBYTE + 1);
 
-        String logs = publisher.publish(jobId, workspace, "logs");
+        publisher.publish(jobId, workspace, "logs");
 
-        assertThat(logs).startsWith("logs").contains("Waveform not saved");
-        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).isEqualTo(logs);
+        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).startsWith("logs").contains("Waveform not saved");
         assertThat(workspace.publish().resolve("waveform.vcd")).doesNotExist();
         verify(storageService, never()).uploadOutput(eq(jobId), eq(Output.WAVEFORM), any());
     }
@@ -127,10 +124,9 @@ class SimulationOutputPublisherTest {
             Files.writeString(objDir.resolve("file" + index + ".cpp"), "content");
         }
 
-        String logs = publisher.publish(jobId, workspace, "logs");
+        publisher.publish(jobId, workspace, "logs");
 
-        assertThat(logs).startsWith("logs").contains("Model not saved");
-        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).isEqualTo(logs);
+        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).startsWith("logs").contains("Model not saved");
         assertThat(workspace.publish().resolve("model.zip")).doesNotExist();
         verify(storageService, never()).uploadOutput(eq(jobId), eq(Output.MODEL), any());
     }
@@ -143,10 +139,9 @@ class SimulationOutputPublisherTest {
         sparseFile(objDir.resolve("first.o"), MEBIBYTE / 2 + 1);
         sparseFile(objDir.resolve("second.o"), MEBIBYTE / 2 + 1);
 
-        String logs = publisher.publish(jobId, workspace, "logs");
+        publisher.publish(jobId, workspace, "logs");
 
-        assertThat(logs).startsWith("logs").contains("Model not saved");
-        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).isEqualTo(logs);
+        assertThat(Files.readString(workspace.publish().resolve("simulation.log"))).startsWith("logs").contains("Model not saved");
         assertThat(workspace.publish().resolve("model.zip")).doesNotExist();
         verify(storageService, never()).uploadOutput(eq(jobId), eq(Output.MODEL), any());
     }

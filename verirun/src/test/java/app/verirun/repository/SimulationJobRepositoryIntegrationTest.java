@@ -112,24 +112,24 @@ class SimulationJobRepositoryIntegrationTest {
     void insert_shouldRejectNullTestbenchExpectationAtDatabaseLevel() {
         User owner = persistUser("null-testbench-expectation-owner@verirun.com");
 
-        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, status, retry_count) " + "VALUES (?, ?, ?, NULL, ?, ?, ?)", UUID.randomUUID(), "null-testbench-expectation", owner.getId(), Timestamp.from(CUTOFF), "PENDING", 0)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, queued_at, status, retry_count) " + "VALUES (?, ?, ?, NULL, ?, ?, ?, ?)", UUID.randomUUID(), "null-testbench-expectation", owner.getId(), Timestamp.from(CUTOFF), Timestamp.from(CUTOFF), "PENDING", 0)).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
     void insert_shouldRejectNullOwnerIdAtDatabaseLevel() {
-        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, status, retry_count) " + "VALUES (?, ?, NULL, ?, ?, ?, ?)", UUID.randomUUID(), "missing-owner", false, Timestamp.from(CUTOFF), "PENDING", 0)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, queued_at, status, retry_count) " + "VALUES (?, ?, NULL, ?, ?, ?, ?, ?)", UUID.randomUUID(), "missing-owner", false, Timestamp.from(CUTOFF), Timestamp.from(CUTOFF), "PENDING", 0)).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
     void insert_shouldRejectNonexistentOwnerAtDatabaseLevel() {
-        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, status, retry_count) " + "VALUES (?, ?, ?, ?, ?, ?, ?)", UUID.randomUUID(), "nonexistent-owner", UUID.randomUUID(), false, Timestamp.from(CUTOFF), "PENDING", 0)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, queued_at, status, retry_count) " + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", UUID.randomUUID(), "nonexistent-owner", UUID.randomUUID(), false, Timestamp.from(CUTOFF), Timestamp.from(CUTOFF), "PENDING", 0)).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
     void insert_shouldRejectUnsupportedSimulationStatusAtDatabaseLevel() {
         User owner = persistUser("invalid-status-owner@verirun.com");
 
-        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, status, retry_count) " + "VALUES (?, ?, ?, ?, ?, ?, ?)", UUID.randomUUID(), "invalid-status", owner.getId(), false, Timestamp.from(CUTOFF), "INVALID", 0)).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbcTemplate.update("INSERT INTO simulation_jobs " + "(id, job_id, owner_id, testbench_expected, created_at, queued_at, status, retry_count) " + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", UUID.randomUUID(), "invalid-status", owner.getId(), false, Timestamp.from(CUTOFF), Timestamp.from(CUTOFF), "INVALID", 0)).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
@@ -141,16 +141,90 @@ class SimulationJobRepositoryIntegrationTest {
         entityManager.flush();
         entityManager.clear();
 
-        assertThat(jobRepository.claimJob(job.getJobId(), firstClaim)).isEqualTo(1);
+        assertThat(jobRepository.claimJob(job.getJobId(), 1, firstClaim)).isZero();
+        assertThat(jobRepository.claimJob(job.getJobId(), 0, firstClaim)).isEqualTo(1);
         entityManager.clear();
 
         SimulationJob claimed = jobRepository.findByJobId(job.getJobId()).orElseThrow();
         assertThat(claimed.getStatus()).isEqualTo(SimulationJob.JobStatus.RUNNING);
         assertThat(claimed.getStartedAt()).isEqualTo(firstClaim);
 
-        assertThat(jobRepository.claimJob(job.getJobId(), secondClaim)).isZero();
+        assertThat(jobRepository.claimJob(job.getJobId(), 0, secondClaim)).isZero();
         entityManager.clear();
         assertThat(jobRepository.findByJobId(job.getJobId()).orElseThrow().getStartedAt()).isEqualTo(firstClaim);
+    }
+
+    @Test
+    void completeAttempt_shouldOnlyCompleteTheRunningAttempt() {
+        User owner = persistUser("complete-attempt-owner@verirun.com");
+        persistAttempt("complete-attempt", owner, SimulationJob.JobStatus.RUNNING, 1);
+
+        assertThat(jobRepository.completeAttempt("complete-attempt", 0, "{\"passed\":false}", CUTOFF)).isZero();
+        assertThat(jobRepository.completeAttempt("complete-attempt", 1, "{\"passed\":true}", CUTOFF)).isEqualTo(1);
+        assertThat(jobRepository.completeAttempt("complete-attempt", 1, "{\"passed\":false}", CUTOFF)).isZero();
+
+        SimulationJob completed = reload("complete-attempt");
+        assertThat(completed.getStatus()).isEqualTo(SimulationJob.JobStatus.COMPLETED);
+        assertThat(completed.getResultJson()).isEqualTo("{\"passed\":true}");
+        assertThat(completed.getCompletedAt()).isEqualTo(CUTOFF);
+    }
+
+    @Test
+    void failAttempt_shouldOnlyFailTheRunningAttempt() {
+        User owner = persistUser("fail-attempt-owner@verirun.com");
+        persistAttempt("fail-attempt", owner, SimulationJob.JobStatus.RUNNING, 1);
+
+        assertThat(jobRepository.failAttempt("fail-attempt", 0, "stale attempt", CUTOFF)).isZero();
+        assertThat(jobRepository.failAttempt("fail-attempt", 1, "Worker execution failed", CUTOFF)).isEqualTo(1);
+        assertThat(jobRepository.failAttempt("fail-attempt", 1, "second failure", CUTOFF)).isZero();
+
+        SimulationJob failed = reload("fail-attempt");
+        assertThat(failed.getStatus()).isEqualTo(SimulationJob.JobStatus.FAILED);
+        assertThat(failed.getErrorMessage()).isEqualTo("Worker execution failed");
+        assertThat(failed.getCompletedAt()).isEqualTo(CUTOFF);
+    }
+
+    @Test
+    void retryAttempt_shouldRequeueOnlyTheRunningAttempt() {
+        User owner = persistUser("retry-attempt-owner@verirun.com");
+        persistAttempt("retry-running", owner, SimulationJob.JobStatus.RUNNING, 1);
+        persistAttempt("retry-completed", owner, SimulationJob.JobStatus.COMPLETED, 1);
+
+        assertThat(jobRepository.retryAttempt("retry-running", 0, CUTOFF)).isZero();
+        assertThat(jobRepository.retryAttempt("retry-running", 1, CUTOFF)).isEqualTo(1);
+        assertThat(jobRepository.retryAttempt("retry-completed", 1, CUTOFF)).isZero();
+
+        SimulationJob retried = reload("retry-running");
+        assertThat(retried.getStatus()).isEqualTo(SimulationJob.JobStatus.PENDING);
+        assertThat(retried.getRetryCount()).isEqualTo(2);
+        assertThat(retried.getStartedAt()).isNull();
+        assertThat(retried.getQueuedAt()).isEqualTo(CUTOFF);
+    }
+
+    @Test
+    void findAbandonedPendingJobIds_shouldReturnOnlyPendingJobsQueuedAtOrBeforeCutoff() {
+        User owner = persistUser("abandoned-job-owner@verirun.com");
+
+        persistQueuedJob("queued-before", owner, SimulationJob.JobStatus.PENDING, CUTOFF.minusSeconds(1));
+        persistQueuedJob("queued-at-cutoff", owner, SimulationJob.JobStatus.PENDING, CUTOFF);
+        persistQueuedJob("queued-after", owner, SimulationJob.JobStatus.PENDING, CUTOFF.plusSeconds(1));
+        persistQueuedJob("running-queued-before", owner, SimulationJob.JobStatus.RUNNING, CUTOFF.minusSeconds(1));
+
+        assertThat(jobRepository.findAbandonedPendingJobIds(CUTOFF)).containsExactlyInAnyOrder("queued-before", "queued-at-cutoff");
+    }
+
+    @Test
+    void requeuePendingJob_shouldMoveQueueTimeOnlyOncePerCutoff() {
+        User owner = persistUser("requeue-job-owner@verirun.com");
+        Instant now = CUTOFF.plusSeconds(180);
+        persistQueuedJob("abandoned", owner, SimulationJob.JobStatus.PENDING, CUTOFF.minusSeconds(1));
+        persistQueuedJob("claimed", owner, SimulationJob.JobStatus.RUNNING, CUTOFF.minusSeconds(1));
+
+        assertThat(jobRepository.requeuePendingJob("abandoned", CUTOFF, now)).isEqualTo(1);
+        assertThat(jobRepository.requeuePendingJob("abandoned", CUTOFF, now)).isZero();
+        assertThat(jobRepository.requeuePendingJob("claimed", CUTOFF, now)).isZero();
+
+        assertThat(reload("abandoned").getQueuedAt()).isEqualTo(now);
     }
 
     @Test
@@ -181,6 +255,26 @@ class SimulationJobRepositoryIntegrationTest {
         job.setStatus(status);
         job.setStartedAt(startedAt);
         jobRepository.saveAndFlush(job);
+    }
+
+    private void persistAttempt(String jobId, User owner, SimulationJob.JobStatus status, int retryCount) {
+        SimulationJob job = newJob(jobId, owner);
+        job.setStatus(status);
+        job.setStartedAt(CUTOFF.minusSeconds(60));
+        job.setRetryCount(retryCount);
+        jobRepository.saveAndFlush(job);
+    }
+
+    private void persistQueuedJob(String jobId, User owner, SimulationJob.JobStatus status, Instant queuedAt) {
+        SimulationJob job = newJob(jobId, owner);
+        job.setStatus(status);
+        job.setQueuedAt(queuedAt);
+        jobRepository.saveAndFlush(job);
+    }
+
+    private SimulationJob reload(String jobId) {
+        entityManager.clear();
+        return jobRepository.findByJobId(jobId).orElseThrow();
     }
 
     private SimulationJob newJob(String jobId, User owner) {

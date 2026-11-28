@@ -31,6 +31,7 @@ import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequ
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
+import org.springframework.test.web.servlet.assertj.MvcTestResultAssert;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
@@ -82,7 +83,7 @@ class SimulationControllerTest {
 
         when(simulationSubmissionService.submitSimulation(any(), eq(USER_ID))).thenReturn("job-123");
 
-        var result = assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(validJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(validJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.OK);
         result.bodyJson().extractingPath("$.jobId").isEqualTo("job-123");
@@ -106,7 +107,7 @@ class SimulationControllerTest {
                 }
                 """, largeCode);
 
-        var result = assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(invalidJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(invalidJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.BAD_REQUEST);
         verifyNoInteractions(simulationSubmissionService);
@@ -121,7 +122,7 @@ class SimulationControllerTest {
                 }
                 """;
 
-        var result = assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(invalidJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(invalidJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.BAD_REQUEST);
         verifyNoInteractions(simulationSubmissionService);
@@ -137,7 +138,7 @@ class SimulationControllerTest {
                 }
                 """, largeCode);
 
-        var result = assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(invalidJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(invalidJson).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.BAD_REQUEST);
         verifyNoInteractions(simulationSubmissionService);
@@ -154,7 +155,7 @@ class SimulationControllerTest {
 
         when(simulationSubmissionService.submitSimulation(any(), eq(USER_ID))).thenThrow(new SecurityPolicyViolationException("Unsupported Verilator option"));
 
-        var result = assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(json).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(json).with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.BAD_REQUEST);
         result.bodyJson().extractingPath("$.error").isEqualTo("Unsupported Verilator option");
@@ -174,7 +175,7 @@ class SimulationControllerTest {
                 }
                 """;
 
-        var result = assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(validJson).with(SecurityMockMvcRequestPostProcessors.user(unauthorizedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.post().uri("/api/v1/simulate").contentType(MediaType.APPLICATION_JSON).content(validJson).with(SecurityMockMvcRequestPostProcessors.user(unauthorizedUser)));
 
         result.hasStatus(HttpStatus.FORBIDDEN);
         verifyNoInteractions(simulationSubmissionService);
@@ -186,7 +187,7 @@ class SimulationControllerTest {
 
         when(simulationQueryService.getJobStatus("job-123", USER_ID)).thenReturn(Optional.of(status));
 
-        var result = assertThat(mockMvcTester.get().uri("/api/v1/jobs/job-123/status").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.get().uri("/api/v1/jobs/job-123/status").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.OK);
         result.bodyJson().extractingPath("$.jobId").isEqualTo("job-123");
@@ -197,11 +198,31 @@ class SimulationControllerTest {
     void getJobStatus_shouldReturn404WhenStatusUnavailable() {
         when(simulationQueryService.getJobStatus("missing-job", USER_ID)).thenReturn(Optional.empty());
 
-        var result = assertThat(mockMvcTester.get().uri("/api/v1/jobs/missing-job/status").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.get().uri("/api/v1/jobs/missing-job/status").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.NOT_FOUND);
 
         verify(simulationQueryService).getJobStatus("missing-job", USER_ID);
+    }
+
+    @Test
+    void getJobLogs_shouldReturnOwnedLogsAsUtf8Text() {
+        when(simulationArtifactService.downloadArtifact("job-123", USER_ID, Output.SIMULATION_LOG)).thenReturn(Optional.of(new ByteArrayResource("build ok".getBytes(StandardCharsets.UTF_8))));
+
+        MvcTestResultAssert result =assertThat(mockMvcTester.get().uri("/api/v1/jobs/job-123/logs").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+
+        result.hasStatus(HttpStatus.OK);
+        result.hasContentType(new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8));
+        result.hasBodyTextEqualTo("build ok");
+    }
+
+    @Test
+    void getJobLogs_shouldReturn404WhenLogsUnavailable() {
+        when(simulationArtifactService.downloadArtifact("job-123", USER_ID, Output.SIMULATION_LOG)).thenReturn(Optional.empty());
+
+        MvcTestResultAssert result =assertThat(mockMvcTester.get().uri("/api/v1/jobs/job-123/logs").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+
+        result.hasStatus(HttpStatus.NOT_FOUND);
     }
 
     @Test
@@ -211,7 +232,7 @@ class SimulationControllerTest {
 
         when(simulationArtifactService.downloadArtifact("job-123", USER_ID, Output.MODEL)).thenReturn(Optional.of(resource));
 
-        var result = assertThat(mockMvcTester.get().uri("/api/v1/simulate/download/job-123").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.get().uri("/api/v1/simulate/download/job-123").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.OK);
         result.satisfies(mvcResult -> {
@@ -226,7 +247,7 @@ class SimulationControllerTest {
     void downloadWaveform_shouldReturn404WhenArtifactUnavailable() {
         when(simulationArtifactService.downloadArtifact("job-123", USER_ID, Output.WAVEFORM)).thenReturn(Optional.empty());
 
-        var result = assertThat(mockMvcTester.get().uri("/api/v1/simulate/download-waveform/job-123").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
+        MvcTestResultAssert result =assertThat(mockMvcTester.get().uri("/api/v1/simulate/download-waveform/job-123").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.NOT_FOUND);
 

@@ -31,7 +31,7 @@ public class VerilogParserService {
         if (matcher.find()) {
             return matcher.group(1);
         }
-        throw new InvalidCodeException("No 'module' declaration found in testbench");
+        throw new InvalidCodeException("No 'module' declaration found");
     }
 
     public boolean detectUvmUsage(Path testbenchPath) throws IOException {

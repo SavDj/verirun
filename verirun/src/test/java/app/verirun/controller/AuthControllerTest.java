@@ -8,7 +8,6 @@ import app.verirun.service.UserService;
 import app.verirun.util.TokenUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.Cookie;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -20,7 +19,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResultAssert;
 import org.mockito.ArgumentCaptor;
@@ -30,15 +28,16 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @WebMvcTest(AuthController.class)
 class AuthControllerTest {
 
-    @Autowired
-    private MockMvc mockMvc;
-
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Autowired
     private MockMvcTester mockMvcTester;
 
     @MockitoBean
@@ -46,25 +45,22 @@ class AuthControllerTest {
 
     @MockitoBean
     private AuthenticationManager authenticationManager;
+
     @MockitoBean
     private UserDetailsService userDetailsService;
+
     @MockitoBean
     private TokenUtil tokenUtil;
-
-    @BeforeEach
-    void setUp() {
-        mockMvcTester = MockMvcTester.create(mockMvc);
-    }
 
     @Test
     void register_shouldReturn201CreatedWhenEmailIsNew() throws Exception {
         UserDTO dto = new UserDTO("new@verirun.com", "securePassword123");
         when(userService.findByEmail(dto.email())).thenReturn(Optional.empty());
 
-        MvcTestResultAssert resultAssert = assertThat(mockMvcTester.post().uri("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(dto)));
+        MvcTestResultAssert result = assertThat(mockMvcTester.post().uri("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(dto)));
 
-        resultAssert.hasStatus(HttpStatus.CREATED);
-        resultAssert.bodyText().isEqualTo("Registration successful. Please verify your email.");
+        result.hasStatus(HttpStatus.CREATED);
+        result.bodyText().isEqualTo("Registration successful. Please verify your email.");
 
         verify(userService).register(dto);
     }
@@ -75,10 +71,10 @@ class AuthControllerTest {
         User existingUser = new User("existing@verirun.com");
         when(userService.findByEmail(dto.email())).thenReturn(Optional.of(existingUser));
 
-        MvcTestResultAssert resultAssert = assertThat(mockMvcTester.post().uri("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(dto)));
+        MvcTestResultAssert result = assertThat(mockMvcTester.post().uri("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(dto)));
 
-        resultAssert.hasStatus(HttpStatus.BAD_REQUEST);
-        resultAssert.bodyText().isEqualTo("Email already registered!");
+        result.hasStatus(HttpStatus.BAD_REQUEST);
+        result.bodyText().isEqualTo("Email already registered!");
 
         verify(userService, never()).register(any(UserDTO.class));
     }
@@ -90,19 +86,19 @@ class AuthControllerTest {
         Role role = new Role();
         role.setName("REGISTERED_USER");
 
-        UserDetailsImpl mockUserDetails = new UserDetailsImpl(UUID.randomUUID(), "user@verirun.com", "password", role);
-        Authentication mockAuth = new UsernamePasswordAuthenticationToken(mockUserDetails, null, mockUserDetails.getAuthorities());
+        UserDetailsImpl userDetails = new UserDetailsImpl(UUID.randomUUID(), "user@verirun.com", "password", role);
+        Authentication authentication = new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities());
 
-        when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class))).thenReturn(mockAuth);
+        when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class))).thenReturn(authentication);
 
-        ResponseCookie dummyCookie = ResponseCookie.from("jwt", "dummy-token-value").httpOnly(true).build();
-        when(tokenUtil.getCookie(mockUserDetails)).thenReturn(dummyCookie);
+        ResponseCookie cookie = ResponseCookie.from("jwt", "dummy-token-value").httpOnly(true).build();
+        when(tokenUtil.getCookie(userDetails)).thenReturn(cookie);
 
-        MvcTestResultAssert resultAssert = assertThat(mockMvcTester.post().uri("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(dto)));
+        MvcTestResultAssert result = assertThat(mockMvcTester.post().uri("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(dto)));
 
-        resultAssert.hasStatus(HttpStatus.OK);
-        resultAssert.satisfies(result -> {
-            Cookie jwtCookie = result.getResponse().getCookie("jwt");
+        result.hasStatus(HttpStatus.OK);
+        result.satisfies(mvcResult -> {
+            Cookie jwtCookie = mvcResult.getResponse().getCookie("jwt");
             assertThat(jwtCookie).isNotNull();
             assertThat(jwtCookie.getValue()).isEqualTo("dummy-token-value");
             assertThat(jwtCookie.isHttpOnly()).isTrue();

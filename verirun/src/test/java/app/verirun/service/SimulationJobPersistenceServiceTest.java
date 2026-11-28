@@ -14,6 +14,8 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.List;
+
 import static app.verirun.service.SimulationJobPersistenceService.PersistenceOutcome.COMMITTED;
 import static app.verirun.service.SimulationJobPersistenceService.PersistenceOutcome.COMMIT_AMBIGUOUS;
 import static app.verirun.service.SimulationJobPersistenceService.PersistenceOutcome.DEFINITELY_NOT_CREATED;
@@ -113,7 +115,7 @@ class SimulationJobPersistenceServiceTest {
         }
 
         private void complete(int status) {
-            var synchronizations = TransactionSynchronizationManager.getSynchronizations();
+            List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
 
             TransactionSynchronizationManager.clearSynchronization();
 

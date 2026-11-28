@@ -49,7 +49,7 @@ public class SimulationOutputPublisher {
         this.maxModelFiles = maxModelFiles;
     }
 
-    public String publish(UUID jobId, AttemptWorkspace workspace, String dockerLogs) throws IOException {
+    public void publish(UUID jobId, AttemptWorkspace workspace, String dockerLogs) throws IOException {
         List<String> notes = new ArrayList<>();
         Optional<Path> waveform = stageWaveform(workspace, notes);
         Optional<Path> model = stageModel(workspace, notes);
@@ -61,8 +61,6 @@ public class SimulationOutputPublisher {
         storageService.uploadOutput(jobId, Output.SIMULATION_LOG, logFile);
         waveform.ifPresent(file -> storageService.uploadOutput(jobId, Output.WAVEFORM, file));
         model.ifPresent(file -> storageService.uploadOutput(jobId, Output.MODEL, file));
-
-        return logs;
     }
 
     private Optional<Path> stageWaveform(AttemptWorkspace workspace, List<String> notes) throws IOException {

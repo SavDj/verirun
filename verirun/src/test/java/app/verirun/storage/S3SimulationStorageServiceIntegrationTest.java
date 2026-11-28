@@ -13,17 +13,20 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -169,7 +172,7 @@ class S3SimulationStorageServiceIntegrationTest {
     }
 
     private static byte[] read(Resource resource) throws IOException {
-        try (var inputStream = resource.getInputStream()) {
+        try (InputStream inputStream = resource.getInputStream()) {
             return inputStream.readAllBytes();
         }
     }
@@ -179,7 +182,7 @@ class S3SimulationStorageServiceIntegrationTest {
     }
 
     private static byte[] rawObject(String key) throws IOException {
-        try (var response = s3Client.getObject(GetObjectRequest.builder().bucket(BUCKET).key(key).build())) {
+        try (ResponseInputStream<GetObjectResponse> response = s3Client.getObject(GetObjectRequest.builder().bucket(BUCKET).key(key).build())) {
             return response.readAllBytes();
         }
     }

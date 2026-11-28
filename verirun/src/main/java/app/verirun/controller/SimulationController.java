@@ -19,6 +19,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -48,6 +49,14 @@ public class SimulationController {
     @GetMapping("/jobs/{jobId}/status")
     public ResponseEntity<JobStatusResponse> getJobStatus(@PathVariable String jobId, @AuthenticationPrincipal UserDetailsImpl principal) {
         return simulationQueryService.getJobStatus(jobId, principal.getId()).map(ResponseEntity::ok).orElse(ResponseEntity.notFound().build());
+    }
+
+    @PreAuthorize("hasRole('REGISTERED_USER')")
+    @GetMapping("/jobs/{jobId}/logs")
+    public ResponseEntity<Resource> getJobLogs(@PathVariable String jobId, @AuthenticationPrincipal UserDetailsImpl principal) {
+        return simulationArtifactService.downloadArtifact(jobId, principal.getId(), Output.SIMULATION_LOG)
+                .map(logs -> ResponseEntity.ok().contentType(new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8)).body(logs))
+                .orElse(ResponseEntity.notFound().build());
     }
 
     @PreAuthorize("hasRole('REGISTERED_USER')")
