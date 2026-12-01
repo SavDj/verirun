@@ -33,7 +33,7 @@ public class DockerExecutor {
     private final String verilatorImage;
 
     public DockerExecutor(DockerClient dockerClient,
-                          @Value("${app.docker.verilator-image:verirun/verilator-uvm:latest}") String verilatorImage) throws IOException {
+                          @Value("${app.docker.verilator-image}") String verilatorImage) throws IOException {
         Path probe = Files.createTempFile("verirun-worker-", null);
         try {
             nonRootOwner(probe);

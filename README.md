@@ -10,6 +10,14 @@ A web-based Verilog simulation platform that uses Verilator to run simulations i
 - Redis
 - S3-compatible storage
 
+## Simulator image
+
+The worker runs every job in a Verilator image. Build it from the repository root:
+
+```bash
+docker build -t verirun/verilator-uvm:5.054-1 verirun/docker
+```
+
 ## Backend
 
 Configure your database, Redis, and AWS credentials in `src/main/resources/application.properties`, then run:

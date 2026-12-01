@@ -14,7 +14,7 @@ public class VerilatorCommandBuilder {
 
     private final String uvmHome;
 
-    public VerilatorCommandBuilder(@Value("${app.verilator.uvm-home:/usr/share/uvm}") String uvmHome) {
+    public VerilatorCommandBuilder(@Value("${app.verilator.uvm-home}") String uvmHome) {
         this.uvmHome = uvmHome;
     }
 
