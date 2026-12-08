@@ -37,7 +37,7 @@ class VerilogSanitizerServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"`include \"host.sv\"", "initial $system(\"id\");"})
-    void sanitize_shouldRejectExistingRestrictionsWithThePolicyException(String code) {
+    void sanitize_shouldRejectIncludesAndSystemCalls(String code) {
         assertViolation(code);
     }
 

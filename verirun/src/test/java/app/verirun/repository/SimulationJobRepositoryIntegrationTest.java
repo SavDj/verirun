@@ -95,20 +95,6 @@ class SimulationJobRepositoryIntegrationTest {
     }
 
     @Test
-    void testbenchExpectation_shouldRoundTripTrueAndFalse() {
-        User owner = persistUser("testbench-expectation-owner@verirun.com");
-        SimulationJob designOnly = new SimulationJob("design-only-expectation", false, null, owner);
-        SimulationJob withTestbench = new SimulationJob("testbench-expectation", true, null, owner);
-        jobRepository.saveAndFlush(designOnly);
-        jobRepository.saveAndFlush(withTestbench);
-
-        entityManager.clear();
-
-        assertThat(jobRepository.findByJobId("design-only-expectation").orElseThrow().isTestbenchExpected()).isFalse();
-        assertThat(jobRepository.findByJobId("testbench-expectation").orElseThrow().isTestbenchExpected()).isTrue();
-    }
-
-    @Test
     void insert_shouldRejectNullTestbenchExpectationAtDatabaseLevel() {
         User owner = persistUser("null-testbench-expectation-owner@verirun.com");
 

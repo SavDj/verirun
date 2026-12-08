@@ -15,11 +15,12 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
+import java.util.UUID;
 
 @Service
 public class WorkerWorkspaceService {
 
-    private static final int MAX_DEPTH = 64;
+    private static final int MAX_DEPTH = 8;
     private static final Set<PosixFilePermission> OWNER_ONLY = PosixFilePermissions.fromString("rwx------");
 
     private final Path configuredRoot;
@@ -58,35 +59,40 @@ public class WorkerWorkspaceService {
                 throw new IOException("Refusing to delete an invalid worker workspace");
             }
 
-            try (DirectoryStream<Path> stream = Files.newDirectoryStream(realAttempt)) {
-                if (!(stream instanceof SecureDirectoryStream<Path> attempt)) {
-                    throw new IOException("Secure directory streams are not supported");
+            boolean moved;
+            do {
+                try (DirectoryStream<Path> stream = Files.newDirectoryStream(realAttempt)) {
+                    if (!(stream instanceof SecureDirectoryStream<Path> attempt)) {
+                        throw new IOException("Secure directory streams are not supported");
+                    }
+                    moved = deleteContents(attempt, attempt, 1);
                 }
-                deleteContents(attempt, 1);
-            }
+            } while (moved);
             Files.delete(realAttempt);
         } catch (IOException e) {
             throw new IOException("Failed to clean up worker workspace", e);
         }
     }
 
-    private static void deleteContents(SecureDirectoryStream<Path> directory, int depth) throws IOException {
-        if (depth > MAX_DEPTH) {
-            throw new IOException("Worker workspace is nested too deeply");
-        }
-
+    private static boolean deleteContents(SecureDirectoryStream<Path> attempt, SecureDirectoryStream<Path> directory, int depth) throws IOException {
+        boolean moved = false;
         directory.getFileAttributeView(PosixFileAttributeView.class).setPermissions(OWNER_ONLY);
         for (Path entry : directory) {
             Path name = entry.getFileName();
-            if (directory.getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes().isDirectory()) {
+            if (!directory.getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes().isDirectory()) {
+                directory.deleteFile(name);
+            } else if (depth == MAX_DEPTH) {
+                Files.setPosixFilePermissions(entry, OWNER_ONLY);
+                directory.move(name, attempt, Path.of(UUID.randomUUID().toString()));
+                moved = true;
+            } else {
                 try (SecureDirectoryStream<Path> child = openDirectory(directory, entry)) {
-                    deleteContents(child, depth + 1);
+                    moved |= deleteContents(attempt, child, depth + 1);
                 }
                 directory.deleteDirectory(name);
-            } else {
-                directory.deleteFile(name);
             }
         }
+        return moved;
     }
 
     private static SecureDirectoryStream<Path> openDirectory(SecureDirectoryStream<Path> parent, Path entry) throws IOException {

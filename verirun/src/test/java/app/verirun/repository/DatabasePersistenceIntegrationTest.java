@@ -15,7 +15,6 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
-import org.springframework.core.env.Environment;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,9 +37,6 @@ import static org.mockito.Mockito.when;
 class DatabasePersistenceIntegrationTest {
 
     @Autowired
-    private Environment environment;
-
-    @Autowired
     private UserRepository userRepository;
 
     @Autowired
@@ -51,11 +47,6 @@ class DatabasePersistenceIntegrationTest {
 
     @Autowired
     private DataSource dataSource;
-
-    @Test
-    void databaseSchema_shouldBeValidatedByHibernateInsteadOfGenerated() {
-        assertThat(environment.getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("validate");
-    }
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)

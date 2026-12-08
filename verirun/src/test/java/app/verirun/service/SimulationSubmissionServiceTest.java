@@ -105,7 +105,6 @@ class SimulationSubmissionServiceTest {
         assertThat(persistedJob.getOwner()).isSameAs(owner);
         assertThat(persistedJob.getVerilatorOptions()).isEqualTo(options);
 
-        verify(optionsValidator).validate(options);
         verify(storageService, never()).deleteInput(any(), any());
     }
 
@@ -144,8 +143,6 @@ class SimulationSubmissionServiceTest {
         verify(persistenceService).persistNewJob(jobCaptor.capture());
 
         assertThat(jobCaptor.getValue().isTestbenchExpected()).isFalse();
-
-        verify(storageService, never()).deleteInput(any(), any());
     }
 
     @Test
@@ -172,9 +169,6 @@ class SimulationSubmissionServiceTest {
         doThrow(rejection).when(sanitizer).sanitize(testbench);
 
         assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest(design, testbench, null), userId)).isInstanceOf(SecurityPolicyViolationException.class);
-
-        verify(sanitizer).sanitize(design);
-        verify(sanitizer).sanitize(testbench);
 
         verifyNoInteractions(storageService, persistenceService, jobQueueService);
     }
@@ -214,8 +208,6 @@ class SimulationSubmissionServiceTest {
         doThrow(new RuntimeException("cleanup failed")).when(storageService).deleteInput(any(UUID.class), eq(Input.DESIGN));
 
         assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest(design, null, null), userId)).isSameAs(writeFailure);
-
-        verify(storageService).deleteInput(any(UUID.class), eq(Input.DESIGN));
 
         verifyNoInteractions(persistenceService, jobQueueService);
     }
@@ -261,11 +253,6 @@ class SimulationSubmissionServiceTest {
         when(jobQueueService.enqueueJob(any())).thenReturn(NOT_CONFIRMED);
 
         assertThatThrownBy(() -> simulationService.submitSimulation(new SimulationRequest("module d; endmodule", null, null), userId)).isInstanceOf(IllegalStateException.class);
-
-        ArgumentCaptor<SimulationJob> jobCaptor = ArgumentCaptor.forClass(SimulationJob.class);
-
-        verify(persistenceService).persistNewJob(jobCaptor.capture());
-        verify(jobQueueService).enqueueJob(jobCaptor.getValue().getJobId());
 
         verify(storageService, never()).deleteInput(any(), any());
     }

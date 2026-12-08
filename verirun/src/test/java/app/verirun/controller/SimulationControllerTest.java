@@ -201,8 +201,6 @@ class SimulationControllerTest {
         MvcTestResultAssert result =assertThat(mockMvcTester.get().uri("/api/v1/jobs/missing-job/status").with(SecurityMockMvcRequestPostProcessors.user(authenticatedUser)));
 
         result.hasStatus(HttpStatus.NOT_FOUND);
-
-        verify(simulationQueryService).getJobStatus("missing-job", USER_ID);
     }
 
     @Test

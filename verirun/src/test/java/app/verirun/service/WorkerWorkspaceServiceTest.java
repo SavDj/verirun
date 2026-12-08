@@ -52,15 +52,12 @@ class WorkerWorkspaceServiceTest {
     }
 
     @Test
-    void deleteAttemptWorkspace_shouldDeleteDirectoriesLockedByTheJob() throws IOException {
+    void deleteAttemptWorkspace_shouldDeleteInsideReadOnlyDirectories() throws IOException {
         WorkerWorkspaceService service = new WorkerWorkspaceService(tempDir.resolve("workspace").toString());
         AttemptWorkspace attempt = service.createAttemptWorkspace();
-        Path deeper = Files.createDirectories(attempt.sandbox().resolve("obj_dir/locked/deeper"));
-        Files.writeString(deeper.resolve("model.cpp"), "generated model");
-
-        Files.setPosixFilePermissions(deeper.getParent(), PosixFilePermissions.fromString("---------"));
-        Files.setPosixFilePermissions(attempt.sandbox().resolve("obj_dir"), PosixFilePermissions.fromString("r-x------"));
-        Files.setPosixFilePermissions(attempt.sandbox(), PosixFilePermissions.fromString("r-x------"));
+        Path objDir = Files.createDirectory(attempt.sandbox().resolve("obj_dir"));
+        Files.writeString(objDir.resolve("model.cpp"), "generated model");
+        Files.setPosixFilePermissions(objDir, PosixFilePermissions.fromString("r-x------"));
 
         service.deleteAttemptWorkspace(attempt);
 
@@ -85,16 +82,21 @@ class WorkerWorkspaceServiceTest {
     }
 
     @Test
-    void deleteAttemptWorkspace_shouldStopAtMaximumDepth() throws IOException {
+    void deleteAttemptWorkspace_shouldDeleteLockedTreeTooDeepForAbsolutePaths() throws IOException {
         WorkerWorkspaceService service = new WorkerWorkspaceService(tempDir.resolve("workspace").toString());
         AttemptWorkspace attempt = service.createAttemptWorkspace();
-        Path deep = attempt.sandbox();
-        for (int level = 0; level < 100; level++) {
-            deep = deep.resolve("d");
+        String name = "d".repeat(255);
+        Path chain = Files.createDirectory(attempt.sandbox().resolve("chain"));
+        for (int level = 0; level < 200; level++) {
+            Path next = Files.createDirectory(attempt.sandbox().resolve("next"));
+            Files.move(chain, next.resolve(name));
+            Files.move(next, chain);
+            Files.setPosixFilePermissions(chain.resolve(name), PosixFilePermissions.fromString("---------"));
         }
-        Files.createDirectories(deep);
 
-        assertThatThrownBy(() -> service.deleteAttemptWorkspace(attempt)).isInstanceOf(IOException.class);
+        service.deleteAttemptWorkspace(attempt);
+
+        assertThat(attempt.root()).doesNotExist();
     }
 
     @Test

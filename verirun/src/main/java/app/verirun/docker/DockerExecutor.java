@@ -2,6 +2,7 @@ package app.verirun.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerResponse;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.WaitContainerResultCallback;
 import com.github.dockerjava.api.async.ResultCallbackTemplate;
 import com.github.dockerjava.api.exception.NotFoundException;
@@ -9,13 +10,17 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.LogConfig;
+import com.github.dockerjava.api.model.Ulimit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -31,9 +36,11 @@ public class DockerExecutor {
 
     private final DockerClient dockerClient;
     private final String verilatorImage;
+    private final long maxFileBytes;
 
     public DockerExecutor(DockerClient dockerClient,
-                          @Value("${app.docker.verilator-image}") String verilatorImage) throws IOException {
+                          @Value("${app.docker.verilator-image}") String verilatorImage,
+                          @Value("${app.worker.max-file-bytes}") long maxFileBytes) throws IOException {
         Path probe = Files.createTempFile("verirun-worker-", null);
         try {
             nonRootOwner(probe);
@@ -42,6 +49,7 @@ public class DockerExecutor {
         }
         this.dockerClient = dockerClient;
         this.verilatorImage = verilatorImage;
+        this.maxFileBytes = maxFileBytes;
     }
 
     public ContainerResult runBuild(Path sandbox, String[] buildCmd,
@@ -82,7 +90,10 @@ public class DockerExecutor {
                 .withPidsLimit(64L)
                 .withReadonlyRootfs(readOnlyRootfs)
                 .withCapDrop(Capability.ALL)
-                .withSecurityOpts(List.of("no-new-privileges"));
+                .withSecurityOpts(List.of("no-new-privileges"))
+                .withUlimits(List.of(new Ulimit("fsize", maxFileBytes, maxFileBytes)))
+                .withLogConfig(new LogConfig(LogConfig.LoggingType.JSON_FILE, Map.of("max-size", "10m", "max-file", "2")))
+                .withInit(true);
     }
 
     private static String nonRootOwner(Path path) {
@@ -128,35 +139,44 @@ public class DockerExecutor {
 
             dockerClient.startContainerCmd(containerId).exec();
 
+            LogToStringCallback logCallback = dockerClient.logContainerCmd(containerId)
+                    .withStdOut(true)
+                    .withStdErr(true)
+                    .withFollowStream(true)
+                    .exec(new LogToStringCallback(maxLogSize));
+
             WaitContainerResultCallback waitCallback = new WaitContainerResultCallback();
             dockerClient.waitContainerCmd(containerId).exec(waitCallback);
 
-            boolean completed = waitCallback.awaitCompletion(timeoutSeconds, TimeUnit.SECONDS);
-
-            if (!completed) {
-                return new ContainerResult(false, "Execution timed out after " + timeoutSeconds + " seconds", -1);
+            if (!waitCallback.awaitCompletion(timeoutSeconds, TimeUnit.SECONDS)) {
+                dockerClient.killContainerCmd(containerId).exec();
+                return new ContainerResult(false, collectLogs(logCallback, phase) + "\n[VeriRun] Stopped after reaching the time limit of " + timeoutSeconds + " seconds", -1);
             }
 
-            Long exitCode = dockerClient.inspectContainerCmd(containerId).exec().getState().getExitCodeLong();
-            String logs = fetchLogs(containerId, maxLogSize);
-
-            boolean passed = exitCode != null && (exitCode == 0 || (phase.equals("simulation") && exitCode == 127));
-            return new ContainerResult(passed, logs, exitCode != null ? exitCode.intValue() : -1);
+            InspectContainerResponse.ContainerState state = dockerClient.inspectContainerCmd(containerId).exec().getState();
+            Long exitCode = state.getExitCodeLong();
+            int code = exitCode == null ? -1 : exitCode.intValue();
+            return new ContainerResult(code == 0, collectLogs(logCallback, phase) + note(state, code, hostConfig.getMemory()), code);
         } finally {
             removeContainer(containerId, phase);
         }
     }
 
-    private String fetchLogs(String containerId, int maxLogSize) throws InterruptedException {
-        LogToStringCallback logCallback = new LogToStringCallback(maxLogSize);
-        dockerClient.logContainerCmd(containerId)
-                .withStdOut(true)
-                .withStdErr(true)
-                .withFollowStream(true)
-                .withSince(0)
-                .exec(logCallback)
-                .awaitCompletion(5, TimeUnit.SECONDS);
+    private static String collectLogs(LogToStringCallback logCallback, String phase) throws InterruptedException {
+        if (!logCallback.awaitCompletion(5, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("The " + phase + " container logs did not finish");
+        }
         return logCallback.toString();
+    }
+
+    private static String note(InspectContainerResponse.ContainerState state, int exitCode, long memoryBytes) {
+        if (Boolean.TRUE.equals(state.getOOMKilled())) {
+            return "\n[VeriRun] A process was stopped for exceeding the " + memoryBytes / (1024 * 1024) + " MiB memory limit";
+        }
+        if (exitCode > 128) {
+            return "\n[VeriRun] Stopped by signal " + (exitCode - 128);
+        }
+        return "";
     }
 
     private void removeContainer(String containerId, String phase) {
@@ -175,7 +195,7 @@ public class DockerExecutor {
     }
 
     private static class LogToStringCallback extends ResultCallbackTemplate<LogToStringCallback, Frame> {
-        private final StringBuilder output = new StringBuilder();
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
         private final int maxLogSize;
         private boolean truncated = false;
 
@@ -185,23 +205,19 @@ public class DockerExecutor {
 
         @Override
         public void onNext(Frame item) {
-            if (truncated) return;
-
-            String payload = new String(item.getPayload());
-            if (output.length() + payload.length() > maxLogSize) {
-                output.append(payload, 0, maxLogSize - output.length());
+            byte[] payload = item.getPayload();
+            int room = maxLogSize - output.size();
+            output.write(payload, 0, Math.min(room, payload.length));
+            if (payload.length > room) {
                 truncated = true;
-            } else {
-                output.append(payload);
+                onComplete();
             }
         }
 
         @Override
         public String toString() {
-            if (truncated) {
-                return output.toString() + "\n[TRUNCATED - log size limit exceeded]";
-            }
-            return output.toString();
+            String logs = output.toString(StandardCharsets.UTF_8);
+            return truncated ? logs + "\n[TRUNCATED - log size limit exceeded]" : logs;
         }
     }
 }
