@@ -21,11 +21,7 @@ public class TokenUtil {
 
     private final SecretKey key;
 
-    public TokenUtil() {
-        String secret = System.getenv("JWT_SECRET");
-        if (secret == null || secret.isEmpty()) {
-            secret = "verirun-sim-default-secret-key-jwt";
-        }
+    public TokenUtil(@Value("${JWT_SECRET}") String secret) {
         this.key = Keys.hmacShaKeyFor(secret.getBytes());
     }
 

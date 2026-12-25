@@ -8,12 +8,8 @@ const SimulationLogs: React.FC<SimulationLogsProps> = ({ logs }) => {
   const logsEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    scrollToBottom();
-  }, [logs]);
-
-  const scrollToBottom = () => {
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+  }, [logs]);
 
   return (
     <div className="simulation-logs-container">

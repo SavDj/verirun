@@ -11,6 +11,7 @@ import app.verirun.storage.SimulationStorageService.Output;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -24,6 +25,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @RestController
+@Profile("api")
 @RequestMapping("/api/v1")
 public class SimulationController {
 

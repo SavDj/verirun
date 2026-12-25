@@ -20,7 +20,7 @@ docker build -t verirun/verilator-uvm:5.054-1 verirun/docker
 
 ## Backend
 
-Configure your database, Redis, and AWS credentials in `src/main/resources/application.properties`, then run:
+Configure your database, Redis, and AWS credentials in `src/main/resources/application.properties`, set the `JWT_SECRET` environment variable, then run:
 
 ```bash
 ./mvnw spring-boot:run
